@@ -25,6 +25,9 @@ export class AcademicClass {
   @Column()
   period: string;
 
+  @Column({ type: 'simple-json', default: '[]' })
+  competencies: string[];
+
   @ManyToOne(() => User, { eager: true, onDelete: 'CASCADE' })
   teacher: User;
 

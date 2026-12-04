@@ -27,6 +27,10 @@ export class TeacherService {
     return this.classesService.create(teacher, input);
   }
 
+  updateClassCompetencies(teacherId: number, classId: number, competencies: string[]) {
+    return this.classesService.updateCompetencies(teacherId, classId, competencies);
+  }
+
   enrollStudent(teacherId: number, classId: number, email: string, name?: string) {
     return this.classesService.enrollStudent(teacherId, classId, email, name);
   }

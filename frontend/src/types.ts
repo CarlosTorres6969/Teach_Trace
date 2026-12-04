@@ -49,6 +49,7 @@ export type AcademicClass = {
   code: string;
   period: string;
   studentCount: number;
+  competencies?: string[];
   students: Array<{ id: number; name: string; email: string }>;
 };
 
@@ -78,6 +79,7 @@ export type Activity = {
 export type Criterion = {
   name: string;
   dimension: string;
+  maxPoints?: number;
   descriptors: { level1: string; level2: string; level3: string; level4: string };
 };
 

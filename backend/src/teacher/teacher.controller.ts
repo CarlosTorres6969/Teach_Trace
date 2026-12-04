@@ -22,7 +22,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
-import { CreateClassDto, EnrollStudentDto, EnrollStudentsDto } from '../classes/classes.dto';
+import { CreateClassDto, EnrollStudentDto, EnrollStudentsDto, UpdateClassCompetenciesDto } from '../classes/classes.dto';
 import { User, UserRole } from '../entities/user.entity';
 import { SubmissionStatus } from '../entities/submission.entity';
 import { AssociateRubricDto, CreateRubricDto } from '../rubrics/rubrics.dto';
@@ -60,6 +60,11 @@ export class TeacherController {
     @Param('classId', ParseIntPipe) classId: number,
   ) {
     return this.teacherService.listEnrollments(user.id, classId);
+  }
+
+  @Put('classes/:classId/competencies')
+  updateClassCompetencies(@CurrentUser() user: User, @Param('classId', ParseIntPipe) classId: number, @Body() input: UpdateClassCompetenciesDto) {
+    return this.teacherService.updateClassCompetencies(user.id, classId, input.competencies);
   }
 
   @Post('classes/:classId/enrollments')

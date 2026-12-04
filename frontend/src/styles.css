@@ -64,6 +64,23 @@ a { color: var(--green); }
 .activities-nav-badge { min-width: 20px; height: 20px; padding: 0 .35rem; display: inline-grid; place-items: center; color: white; background: #2478d0; border: 1px solid rgba(255,255,255,.65); border-radius: 99px; font-size: .7rem; line-height: 1; opacity: 1 !important; }
 .sr-only { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important; }
 
+.activity-rubric-editor { display: grid; gap: 1rem; min-width: 0; }
+.rubric-table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+.activity-rubric-table { width: 100%; border-collapse: collapse; background: var(--paper); text-align: left; }
+.activity-rubric-table th, .activity-rubric-table td { padding: .8rem; vertical-align: middle; border-bottom: 1px solid var(--line); }
+.activity-rubric-table th { font-size: .85rem; background: var(--green-light); }
+.activity-rubric-table td:first-child { min-width: 200px; width: 100%; }
+.activity-rubric-table td:nth-child(2) { min-width: 125px; }
+.activity-rubric-table td:nth-child(2) input { min-width: 100px; }
+.activity-rubric-table textarea { display: block; min-height: 70px; }
+.activity-rubric-table tfoot th, .activity-rubric-table tfoot td { border-bottom: 0; }
+.rubric-total-valid { color: var(--green); }
+.rubric-total-invalid { color: var(--danger); }
+.activity-competency-picker { margin: 0; padding: 1rem; display: grid; gap: .8rem; border: 1px solid var(--line); border-radius: 12px; }
+.activity-competency-picker legend { padding: 0 .4rem; font-weight: 700; }
+.competency-option { display: flex; align-items: flex-start; gap: .7rem; font-weight: 400; }
+.competency-option input[type="checkbox"] { width: 18px; height: 18px; flex: 0 0 18px; margin-top: .1rem; }
+
 .login-shell { min-height: 100vh; display: grid; grid-template-columns: 1.15fr .85fr; background: var(--green); }
 .login-intro { color: white; padding: clamp(3rem, 9vw, 9rem); display: flex; flex-direction: column; justify-content: center; position: relative; overflow: hidden; }
 .login-intro::after { content: ''; position: absolute; width: 440px; height: 440px; border: 1px solid rgba(255,255,255,.15); border-radius: 50%; right: -180px; bottom: -210px; box-shadow: 0 0 0 55px rgba(255,255,255,.025), 0 0 0 110px rgba(255,255,255,.02); }

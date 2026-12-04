@@ -410,16 +410,51 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
 
     const transcript = wrapper.findAll('.conversation-transcript li').map((item) => item.text());
     expect(transcript).toEqual([
-      'EstudiantePrimer prompt para contrastar evidencia.',
-      'IAPrimera respuesta.',
-      'EstudianteSegundo prompt para refinar la conclusión.',
-      'IASegunda respuesta.',
+      'Mensaje 1 · EstudiantePrimer prompt para contrastar evidencia.',
+      'Mensaje 2 · IAPrimera respuesta.',
+      'Mensaje 3 · EstudianteSegundo prompt para refinar la conclusión.',
+      'Mensaje 4 · IASegunda respuesta.',
     ]);
     const orderedPrompts = wrapper.findAll('.ordered-prompt-list li');
     expect(orderedPrompts).toHaveLength(2);
     expect(orderedPrompts[0].text()).toContain('Prompt 1 · Verificación');
     expect(orderedPrompts[0].text()).toContain('Primer prompt para contrastar evidencia.');
     expect(orderedPrompts[1].text()).toContain('Prompt 2 · Refinamiento');
+  });
+
+  it('pondera los criterios 70/30 sin cambiar el diseño ni volver a cargar la entrega', async () => {
+    const base = apiMock.getMockImplementation()!;
+    let detailRequests = 0;
+    const valuations = [
+      { id: 21, criterion: 'Argumentación', dimension: 'Criterio 1', aiValue: 4, aiExplanation: 'Argumentación verificable.', teacherValue: null, teacherComment: '', confirmed: false, maxPoints: 70 },
+      { id: 22, criterion: 'Pruebas', dimension: 'Criterio 2', aiValue: 1, aiExplanation: 'No aporta pruebas.', teacherValue: null, teacherComment: '', confirmed: false, maxPoints: 30 },
+    ];
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (options?.method === 'PUT') {
+        const id = Number(path.split('/').at(-1));
+        return { ...valuations.find((valuation) => valuation.id === id), ...JSON.parse(String(options.body)), confirmed: true };
+      }
+      const result = await base(path, options);
+      if (path !== '/teacher/submissions/7') return result;
+      detailRequests++;
+      return { ...result, teacherGradePercentage: null, valuations };
+    });
+    const wrapper = mount(TeacherSubmissionsView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } });
+    await flushPromises();
+    await wrapper.get('.submission-list button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.split-view').exists()).toBe(true);
+    expect(wrapper.find('.teacher-evaluation-center').exists()).toBe(false);
+    const cards = wrapper.findAll('.valuation-editor');
+    await cards[0].get('select').setValue('4');
+    await cards[0].get('button').trigger('click');
+    await flushPromises();
+    await cards[1].get('select').setValue('1');
+    await cards[1].get('button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.grade-comparison').text()).toContain('70%');
+    expect(detailRequests).toBe(1);
+    wrapper.unmount();
   });
 
   it('actualiza la decisión porcentual después de confirmar el criterio docente', async () => {

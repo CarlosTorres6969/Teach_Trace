@@ -16,6 +16,7 @@ import { Notification } from '../entities/notification.entity';
 import { Rubric } from '../entities/rubric.entity';
 import { Submission } from '../entities/submission.entity';
 import { User } from '../entities/user.entity';
+import { weightedRubricCriteria } from '../rubrics/weighted-rubric';
 import {
   CreateActivityDto,
   MAX_LEARNING_OUTCOMES,
@@ -67,7 +68,10 @@ export class ActivitiesService {
   }
 
   async getForStudent(studentId: number, activityId: number) {
-    const activity = await this.activities.findOne({ where: { id: activityId, published: true } });
+    const activity = await this.activities.findOne({
+      where: { id: activityId, published: true },
+      relations: { rubric: true },
+    });
     if (
       !activity ||
       !activity.academicClass ||
@@ -88,6 +92,12 @@ export class ActivitiesService {
 
   async create(teacher: User, input: CreateActivityDto) {
     const academicClass = await this.classesService.ownedClass(teacher.id, input.classId);
+    if (input.rubric && input.rubricId) throw new BadRequestException('Crea la rúbrica de la actividad o selecciona una existente, no ambas');
+    const inlineCriteria = input.rubric ? weightedRubricCriteria(input.rubric) : null;
+    const learningOutcomes = (input.learningOutcomes ?? []).map((value) => value.trim());
+    if ((inlineCriteria && !learningOutcomes.length) || learningOutcomes.length > 20 || new Set(learningOutcomes).size !== learningOutcomes.length || learningOutcomes.some((value) => !value || value.length > 500 || !(academicClass.competencies ?? []).includes(value))) {
+      throw new BadRequestException('Selecciona al menos una competencia válida de la clase, sin duplicados');
+    }
     const values = {
       title: input.title.trim(),
       subject: this.classesService.classDetails(academicClass).name,
@@ -95,7 +105,7 @@ export class ActivitiesService {
       activityType: input.activityType.trim(),
       agentInstructions: input.agentInstructions?.trim() ?? '',
       evaluationPhase: ActivityPhase.PILOT,
-      learningOutcomes: [],
+      learningOutcomes,
       teacher,
       academicClass,
       manualEvaluationRequired: false,
@@ -103,6 +113,19 @@ export class ActivitiesService {
       weight: input.weight ?? 1.0,
       rubric: null,
     };
+
+    if (inlineCriteria) {
+      return this.activities.manager.transaction(async (manager) => {
+        const activityRepository = manager.getRepository(Activity);
+        const rubricRepository = manager.getRepository(Rubric);
+        const activity = await activityRepository.save(activityRepository.create(values));
+        const rubric = await rubricRepository.save(rubricRepository.create({
+          name: `Rúbrica · ${values.title}`.slice(0, 160), criteria: inlineCriteria, teacher, activity,
+        }));
+        activity.rubric = rubric;
+        return activity;
+      });
+    }
 
     if (!input.rubricId) {
       return this.activities.save(this.activities.create(values));
@@ -180,6 +203,9 @@ export class ActivitiesService {
       )
     ) {
       throw new BadRequestException('Los resultados de aprendizaje no son válidos');
+    }
+    if (activity.academicClass?.competencies?.length && learningOutcomes.some((outcome) => !activity.academicClass.competencies.includes(outcome))) {
+      throw new BadRequestException('Selecciona competencias pertenecientes a la clase de la actividad');
     }
     activity.learningOutcomes = learningOutcomes;
     return this.activities.save(activity);

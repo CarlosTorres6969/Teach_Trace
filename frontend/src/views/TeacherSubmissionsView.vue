@@ -34,6 +34,7 @@ type ValuationItem = {
   teacherValue: number | null;
   teacherComment: string;
   confirmed: boolean;
+  maxPoints?: number | null;
 };
 
 type ConversationMessage = {
@@ -402,9 +403,10 @@ function percentageFromConfirmedValuations(valuations: ValuationItem[]): number 
     return null;
   }
 
-  const averageLevel = (levels as number[]).reduce((sum, level) => sum + level, 0) /
-    levels.length;
-  return Math.round((((averageLevel - 1) / 3) * 100) * 100) / 100;
+  const weighted = valuations.some((valuation) => valuation.maxPoints != null);
+  const weights = valuations.map((valuation) => weighted ? valuation.maxPoints ?? 0 : 100 / valuations.length);
+  if (weighted && (weights.some((weight) => weight <= 0) || Math.abs(weights.reduce((sum, weight) => sum + weight, 0) - 100) > 0.000001)) return null;
+  return Math.round((levels as number[]).reduce((sum, level, index) => sum + ((level - 1) / 3) * weights[index], 0) * 100) / 100;
 }
 
 async function savePublishedGrade() {
