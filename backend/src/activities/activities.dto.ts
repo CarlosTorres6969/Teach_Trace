@@ -12,11 +12,9 @@ import {
   Max,
   MaxLength,
   Min,
-  ValidateNested,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Transform } from 'class-transformer';
 import { ActivityPhase } from '../entities/activity.entity';
-import { ActivityRubricDto } from '../rubrics/activity-rubric.dto';
 
 export const MAX_LEARNING_OUTCOMES = 20;
 export const MAX_LEARNING_OUTCOME_LENGTH = 500;
@@ -26,20 +24,6 @@ const trimString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
 export class CreateActivityDto {
-  @IsOptional()
-  @ValidateNested()
-  @Type(() => ActivityRubricDto)
-  rubric?: ActivityRubricDto;
-
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) => Array.isArray(value) ? value.map((item) => typeof item === 'string' ? item.trim() : item) : value)
-  @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(20)
-  @IsString({ each: true })
-  @Matches(/\S/u, { each: true })
-  @MaxLength(500, { each: true })
-  learningOutcomes?: string[];
   @Transform(trimString)
   @IsString()
   @Matches(/\S/u, { message: 'El título debe contener texto' })

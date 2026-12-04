@@ -19,7 +19,6 @@ import { SubmissionsService, UploadedAcademicFile } from '../submissions/submiss
 import { SubmitEvidenceDto } from '../submissions/submit-evidence.dto';
 import { PrepareSubmissionUploadDto } from '../submissions/prepare-submission-upload.dto';
 import { explicitPublishedGrade, publishedGradeAsLevel } from '../submissions/published-grade';
-import { rubricPercentage } from '../rubrics/weighted-rubric';
 import { UpdateLogbookDto } from '../logbooks/update-logbook.dto';
 import { UpdateAiDeclarationDto } from '../ai-declarations/update-ai-declaration.dto';
 
@@ -155,7 +154,6 @@ export class StudentService {
   private async getActivityFinalScore(studentId: number, activityId: number): Promise<number | null> {
     const submission = await this.submissions.findOne({
       where: { student: { id: studentId }, activity: { id: activityId } },
-      relations: { activity: { rubric: true } },
     });
     // Solo contar notas de entregas completamente evaluadas
     if (!submission || submission.status !== SubmissionStatus.EVALUATED) return null;
@@ -165,10 +163,6 @@ export class StudentService {
     const valuationList = await this.valuations.find({
       where: { submission: { id: submission.id } },
     });
-    if (submission.activity.rubric?.criteria.some((criterion) => criterion.maxPoints !== undefined)) {
-      const percentage = rubricPercentage(submission.activity.rubric.criteria, valuationList, 'teacher');
-      return percentage === null ? null : 1 + percentage * 3 / 100;
-    }
     const confirmedValues = valuationList
       .filter((v) => v.confirmed && v.teacherValue !== null)
       .map((v) => v.teacherValue as number);
@@ -185,7 +179,6 @@ export class StudentService {
     if (!submissionIds.length) return new Map();
     const valuationList = await this.valuations.find({
       where: submissionIds.map((id) => ({ submission: { id }, confirmed: true })),
-      relations: { activity: { rubric: true } },
     });
     const bySubmission = new Map<number, number[]>();
     for (const v of valuationList) {
@@ -200,12 +193,7 @@ export class StudentService {
     }
     const result = new Map<number, number>();
     for (const [subId, vals] of bySubmission) {
-      const submissionValuations = valuationList.filter((valuation) => valuation.submission?.id === subId);
-      const criteria = submissionValuations[0]?.activity?.rubric?.criteria;
-      if (criteria?.some((criterion) => criterion.maxPoints !== undefined)) {
-        const percentage = rubricPercentage(criteria, submissionValuations, 'teacher');
-        if (percentage !== null) result.set(subId, 1 + percentage * 3 / 100);
-      } else result.set(subId, vals.reduce((a, b) => a + b, 0) / vals.length);
+      result.set(subId, vals.reduce((a, b) => a + b, 0) / vals.length);
     }
     return result;
   }
@@ -435,11 +423,6 @@ export class StudentService {
       if (sub.status !== SubmissionStatus.EVALUATED) return null;
       const explicitLevel = publishedGradeAsLevel(sub);
       if (explicitLevel !== null) return explicitLevel;
-      const criteria = sorted.find((activity) => activity.id === sub.activity.id)?.rubric?.criteria;
-      if (criteria?.some((criterion) => criterion.maxPoints !== undefined)) {
-        const percentage = rubricPercentage(criteria, allValuations.filter((valuation) => valuation.submission?.id === sub.id), 'teacher');
-        return percentage === null ? null : 1 + percentage * 3 / 100;
-      }
       const vals = valsBySubmission.get(sub.id);
       if (!vals?.length) return null;
       return vals.reduce((a, b) => a + b, 0) / vals.length;
@@ -558,12 +541,7 @@ export class StudentService {
       .filter((v) => v.teacherValue !== null)
       .map((v) => v.teacherValue as number);
 
-    const weightedPercentage = activity.rubric?.criteria.some((criterion) => criterion.maxPoints !== undefined)
-      ? rubricPercentage(activity.rubric.criteria, valuationList, 'teacher') : null;
-    const hasWeightedRubric = activity.rubric?.criteria.some((criterion) => criterion.maxPoints !== undefined);
-    const finalScore = hasWeightedRubric
-      ? weightedPercentage === null ? null : 1 + weightedPercentage * 3 / 100
-      :
+    const finalScore =
       confirmedValues.length > 0
         ? confirmedValues.reduce((a, b) => a + b, 0) / confirmedValues.length
         : null;
@@ -580,7 +558,6 @@ export class StudentService {
         teacherValue: v.teacherValue,
         teacherComment: v.teacherComment,
         confirmed: v.confirmed,
-        maxPoints: activity.rubric?.criteria.find((criterion) => criterion.name === v.criterion)?.maxPoints ?? null,
       })),
       finalScore,
       gradePercentage: isEvaluated && submission

@@ -34,7 +34,6 @@ type ValuationItem = {
   teacherValue: number | null;
   teacherComment: string;
   confirmed: boolean;
-  maxPoints?: number | null;
 };
 
 type ConversationMessage = {
@@ -107,8 +106,6 @@ type SubmissionDetail = SubmissionSummary & {
   };
 };
 
-type EvaluationTab = 'summary' | 'criteria' | 'indicators' | 'prompts';
-
 const LEVEL_LABELS: Record<number, string> = {
   1: 'Nivel 1 — Insuficiente',
   2: 'Nivel 2 — En desarrollo',
@@ -134,17 +131,10 @@ const PROMPT_DIMENSION_LABELS: Array<{ key: PromptDimension; label: string }> = 
   { key: 'criticalThinking', label: 'Pensamiento crítico' },
 ];
 
-const AI_USAGE_LABELS: Record<number, string> = {
-  1: 'Autor propio',
-  2: 'Uso mínimo',
-  3: 'Hecho por IA',
-};
-
 const route = useRoute();
 const activityId = Number(route.params.id);
 const submissions = ref<SubmissionSummary[]>([]);
 const selected = ref<SubmissionDetail | null>(null);
-const evaluationTab = ref<EvaluationTab>('summary');
 const error = ref('');
 const message = ref('');
 const valuationMessage = ref('');
@@ -156,38 +146,6 @@ const editingValues = ref<Record<number, { teacherValue: number; teacherComment:
 const savingValuation = ref<Record<number, boolean>>({});
 const editingPublishedGrade = ref(false);
 const valuationSavePending = computed(() => Object.values(savingValuation.value).some(Boolean));
-const selectedSubmissionIndex = computed(() =>
-  submissions.value.findIndex((submission) => submission.id === selected.value?.id),
-);
-const nextSubmission = computed(() =>
-  submissions.value[selectedSubmissionIndex.value + 1] ?? null,
-);
-const missingAnalysisItems = computed(() => {
-  if (!selected.value?.aiAnalyzedAt) return [];
-  const items: Array<{ label: string; explanation: string }> = [];
-  selected.value.valuations
-    .filter((valuation) => valuation.aiValue === null)
-    .forEach((valuation) => items.push({
-      label: `${valuation.dimension} · ${valuation.criterion}`,
-      explanation: valuation.aiExplanation || 'Faltó evidencia verificable para asignar un nivel.',
-    }));
-  selected.value.aiLearningOutcomeAssessments
-    .filter((assessment) => assessment.score === null)
-    .forEach((assessment) => items.push({
-      label: assessment.learningOutcome,
-      explanation: assessment.explanation || 'Faltó evidencia de la conversación o del producto para determinar este resultado.',
-    }));
-  if (selected.value.aiPromptAssessment) {
-    PROMPT_DIMENSION_LABELS
-      .filter((dimension) => selected.value!.aiPromptAssessment!.dimensions[dimension.key] === null)
-      .forEach((dimension) => items.push({
-        label: `Prompts · ${dimension.label}`,
-        explanation: selected.value!.aiPromptAssessment!.dimensionExplanations?.[dimension.key] ||
-          'No se encontró evidencia suficiente en los prompts para valorar esta dimensión.',
-      }));
-  }
-  return items;
-});
 const publishedGradeDraft = ref<number | string>('');
 const savingPublishedGrade = ref(false);
 const validPublishedGrade = computed(() => {
@@ -230,9 +188,6 @@ function showValuationMessage(messageText: string) {
 async function load() {
   try {
     submissions.value = await api(`/teacher/activities/${activityId}/submissions`);
-    if (selected.value && submissions.value.some((item) => item.id === selected.value?.id)) return;
-    selected.value = null;
-    if (submissions.value.length) await openSubmission(submissions.value[0].id, true);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'No se pudieron cargar las entregas';
   } finally {
@@ -297,7 +252,6 @@ async function openSubmission(id: number, preserveMessage = false) {
           }
         : null,
     };
-    evaluationTab.value = 'summary';
     feedbackDraft.value = detail.feedback ?? '';
     publishedGradeDraft.value = detail.teacherGradePercentage ?? '';
     editingPublishedGrade.value = false;
@@ -307,16 +261,6 @@ async function openSubmission(id: number, preserveMessage = false) {
   } finally {
     detailLoading.value = false;
   }
-}
-
-async function openNextSubmission() {
-  if (nextSubmission.value && !detailLoading.value) {
-    await openSubmission(nextSubmission.value.id);
-  }
-}
-
-function usageLabel(level: number | null | undefined) {
-  return level == null ? 'No determinable' : AI_USAGE_LABELS[level] ?? 'No determinable';
 }
 
 async function startManualEvaluation() {
@@ -458,10 +402,9 @@ function percentageFromConfirmedValuations(valuations: ValuationItem[]): number 
     return null;
   }
 
-  const weighted = valuations.some((valuation) => valuation.maxPoints != null);
-  const weights = valuations.map((valuation) => weighted ? valuation.maxPoints ?? 0 : 100 / valuations.length);
-  if (weighted && (weights.some((weight) => weight <= 0) || Math.abs(weights.reduce((sum, weight) => sum + weight, 0) - 100) > 0.000001)) return null;
-  return Math.round((levels as number[]).reduce((sum, level, index) => sum + ((level - 1) / 3) * weights[index], 0) * 100) / 100;
+  const averageLevel = (levels as number[]).reduce((sum, level) => sum + level, 0) /
+    levels.length;
+  return Math.round((((averageLevel - 1) / 3) * 100) * 100) / 100;
 }
 
 async function savePublishedGrade() {
@@ -555,11 +498,7 @@ onBeforeUnmount(() => {
       </RouterLink>
     </nav>
     <section class="page-heading compact">
-      <div>
-        <span class="eyebrow">Centro de evaluación docente · {{ selected?.activity.title ?? 'Evidencias' }}</span>
-        <h1>{{ selected?.student.name ?? 'Productos entregados' }}</h1>
-        <p v-if="selected">Evaluación individual · {{ submissions.length }} entrega(s) registradas · {{ selected.student.email }}</p>
-      </div>
+      <div><span class="eyebrow">Evidencias</span><h1>Productos entregados</h1></div>
       <div class="page-heading-actions">
         <button class="button secondary" type="button" :disabled="startingAiEvaluation || startingEvaluation" @click="runAiEvaluation">
           <LoaderCircleIcon v-if="startingAiEvaluation" class="ui-icon icon-spin" aria-hidden="true" />
@@ -589,239 +528,406 @@ onBeforeUnmount(() => {
       detail="Estamos consultando los productos enviados para esta actividad."
     />
 
-    <section v-else class="teacher-evaluation-center">
+    <section v-else class="split-view">
+      <!-- Lista de entregas -->
+      <div class="submission-list panel">
+        <button
+          v-for="item in submissions"
+          :key="item.id"
+          :class="{ selected: selected?.id === item.id }"
+          :disabled="detailLoading"
+          @click="openSubmission(item.id)"
+        >
+          <strong>{{ item.student.name }}</strong>
+          <span>{{ item.student.email }}</span>
+          <small>{{ new Date(item.submittedAt).toLocaleString() }}</small>
+          <span class="status" :data-status="item.status">
+            {{ item.status === 'evaluated' ? 'Calificado' : item.status === 'under_review' ? 'En revisión' : 'Entregado' }}
+          </span>
+        </button>
+        <p v-if="!submissions.length" class="empty-state">Todavía no hay entregas.</p>
+      </div>
+
+      <!-- Detalle de entrega -->
       <PageLoader
         v-if="detailLoading"
         compact
         label="Abriendo la entrega…"
-        detail="Estamos reuniendo las evidencias y el análisis para el docente."
+        detail="Estamos recuperando la evidencia y sus valoraciones."
       />
 
-      <template v-else-if="selected">
-        <div class="evaluation-student-toolbar">
-          <details class="evaluation-submission-picker">
-            <summary>Cambiar entrega · {{ submissions.length }}</summary>
-            <div class="evaluation-submission-options">
-              <button
-                v-for="item in submissions"
-                :key="item.id"
-                type="button"
-                :class="{ selected: selected.id === item.id }"
-                :disabled="detailLoading"
-                @click="openSubmission(item.id)"
-              >
-                <strong>{{ item.student.name }}</strong>
-                <span>{{ item.student.email }}</span>
-                <small>{{ item.status === 'evaluated' ? 'Calificada' : 'Pendiente de evaluación' }}</small>
+      <article v-else-if="selected" class="panel evidence">
+        <span class="eyebrow">{{ selected.activity.title }}</span>
+        <h2>{{ selected.student.name }}</h2>
+        <p v-if="selected.manualReviewRequired" class="alert error">Esta entrega requiere revisión manual.</p>
+
+        <!-- Producto final -->
+        <h3>Producto final</h3>
+        <p class="evidence-text">{{ selected.productText || 'Sin contenido de texto.' }}</p>
+        <a v-if="selected.productUrl" class="inline-icon-link" :href="selected.productUrl" target="_blank" rel="noopener">
+          Abrir enlace
+          <ExternalLinkIcon class="ui-icon" aria-hidden="true" />
+        </a>
+        <button v-if="selected.fileName" class="button secondary" type="button" @click="downloadFile">
+          <DownloadIcon class="ui-icon" aria-hidden="true" />
+          Descargar {{ selected.fileName }}
+        </button>
+
+        <details v-if="selected.aiConversation?.messages.length" class="conversation-review conversation-accordion">
+          <summary class="conversation-accordion-summary">
+            <span>
+              <strong>Conversación registrada · {{ selected.aiConversation.messages.length }} mensajes</strong>
+              <small>Mostrar u ocultar la evidencia conversacional</small>
+            </span>
+            <span class="conversation-accordion-indicator" aria-hidden="true">+</span>
+          </summary>
+          <div class="conversation-accordion-content">
+            <div class="valuation-panel-header">
+              <div>
+                <h3>Conversación registrada</h3>
+                <p class="muted">Mensajes ordenados cronológicamente según la evidencia guardada.</p>
+              </div>
+              <button class="button secondary" type="button" @click="downloadConversation">
+                <FileDownIcon class="ui-icon" aria-hidden="true" />
+                Exportar TXT
               </button>
             </div>
-          </details>
-          <button class="button secondary" type="button" :disabled="!nextSubmission || detailLoading" @click="openNextSubmission">
-            Siguiente estudiante
-          </button>
-        </div>
-
-        <div class="evaluation-outcome-banners" aria-label="Resumen de fortalezas y mejoras">
-          <article class="evaluation-outcome-banner evaluation-outcome-banner--strengths">
-            <h2>Qué hizo bien</h2>
-            <p>{{ selected.aiStrengths || 'El análisis todavía no ha identificado fortalezas.' }}</p>
-          </article>
-          <article class="evaluation-outcome-banner evaluation-outcome-banner--improvements">
-            <h2>Qué debe mejorar</h2>
-            <p>{{ selected.aiImprovements || 'El análisis todavía no ha identificado mejoras específicas.' }}</p>
-          </article>
-        </div>
-
-        <p v-if="selected.manualReviewRequired" class="alert warning evaluation-review-alert">
-          La IA no pudo completar una valoración confiable. Revisa las evidencias y completa la evaluación manualmente.
-        </p>
-
-        <div class="evaluation-dashboard-grid">
-          <aside class="panel evaluation-summary-panel" aria-label="Resumen y alertas">
-            <h2>Resumen y alertas</h2>
-            <article class="evaluation-prompt-summary">
-              <span>Calidad de prompts</span>
-              <strong>{{ selected.aiPromptAssessment?.scorePercentage == null ? '—' : `${selected.aiPromptAssessment.scorePercentage}%` }}</strong>
-            </article>
-            <article v-if="selected.aiDeclaration" class="evaluation-usage-summary" :class="{ 'has-discrepancy': selected.aiDeclaration.usageDiscrepancy }">
-              <strong>{{ selected.aiDeclaration.usageDiscrepancy ? 'Discrepancia de IA' : 'Nivel de uso de IA' }}</strong>
-              <span>Declarado · {{ usageLabel(selected.aiDeclaration.usageLevel) }}</span>
-              <span>Detectado · {{ usageLabel(selected.aiDeclaration.detectedUsageLevel) }}</span>
-              <small>{{ selected.aiComparison }}</small>
-            </article>
-            <section v-if="selected.aiAnalyzedAt" class="evaluation-missing-summary">
-              <h3>Aspectos por determinar</h3>
-              <p v-if="!missingAnalysisItems.length" class="muted">La IA pudo valorar los criterios y resultados con la evidencia disponible.</p>
-              <ul v-else>
-                <li v-for="item in missingAnalysisItems" :key="item.label">
-                  <strong>{{ item.label }}</strong>
-                  <span>{{ item.explanation }}</span>
-                </li>
-              </ul>
-            </section>
-            <p v-if="!selected.aiAnalyzedAt" class="muted">Ejecuta el análisis para ver la nota sugerida, las fortalezas y lo que falta.</p>
-            <p class="evaluation-summary-disclaimer">El análisis de IA es una referencia; el docente decide y publica la nota final.</p>
-          </aside>
-
-          <section class="panel evaluation-decisions-panel">
-            <header class="evaluation-decisions-heading">
-              <div>
-                <span class="eyebrow">Decisiones docentes</span>
-                <h2>Evaluación de la entrega</h2>
-              </div>
-              <span class="status" :data-status="selected.status">{{ selected.status === 'evaluated' ? 'Publicada' : 'Pendiente' }}</span>
-            </header>
-            <nav class="evaluation-indicator-tabs" role="tablist" aria-label="Indicadores de evaluación">
-              <button type="button" role="tab" :aria-selected="evaluationTab === 'summary'" :class="{ active: evaluationTab === 'summary' }" @click="evaluationTab = 'summary'">Resumen</button>
-              <button type="button" role="tab" :aria-selected="evaluationTab === 'criteria'" :class="{ active: evaluationTab === 'criteria' }" @click="evaluationTab = 'criteria'">Criterios</button>
-              <button type="button" role="tab" :aria-selected="evaluationTab === 'indicators'" :class="{ active: evaluationTab === 'indicators' }" @click="evaluationTab = 'indicators'">Resultados</button>
-              <button type="button" role="tab" :aria-selected="evaluationTab === 'prompts'" :class="{ active: evaluationTab === 'prompts' }" @click="evaluationTab = 'prompts'">Prompts</button>
-            </nav>
-
-            <section v-if="evaluationTab === 'summary'" class="evaluation-tab-panel" role="tabpanel">
-              <div class="evaluation-verdict-card">
-                <div>
-                  <span class="eyebrow">Veredicto orientativo de IA</span>
-                  <h3>Sugerencia basada en la rúbrica</h3>
-                  <p>{{ selected.aiAnalyzedAt ? 'Calculada a partir de los niveles sugeridos por criterio; revisa los aspectos que aparecen como no determinables.' : 'Aún no se ha analizado esta entrega.' }}</p>
-                </div>
-                <strong>{{ selected.aiSuggestedGradePercentage == null ? '—' : `${selected.aiSuggestedGradePercentage}%` }}</strong>
-              </div>
-              <div v-if="selected.aiUnderstandingExplanation" class="evaluation-understanding-summary">
-                <h3>Comprensión del tema y propósito</h3>
-                <div class="evaluation-understanding-score">
-                  <strong>{{ selected.aiUnderstandingScore ?? 'No determinable' }}<small v-if="selected.aiUnderstandingScore !== null">/100</small></strong>
-                  <div v-if="selected.aiUnderstandingScore !== null" class="understanding-meter" role="progressbar" aria-label="Comprensión estimada por IA" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="selected.aiUnderstandingScore">
-                    <span :style="{ width: `${selected.aiUnderstandingScore}%` }" />
-                  </div>
-                </div>
-                <p>{{ selected.aiUnderstandingExplanation }}</p>
-              </div>
-              <p v-if="!selected.aiAnalyzedAt" class="empty-inline">Todavía no hay análisis IA para esta entrega.</p>
-            </section>
-
-            <section v-else-if="evaluationTab === 'criteria'" class="evaluation-tab-panel" role="tabpanel">
-              <div class="evaluation-tab-title">
-                <div><h3>Criterios de la rúbrica</h3><p class="muted">Confirma o corrige cada nivel; la nota final permanece bajo tu control.</p></div>
-                <button v-if="selected.status === 'evaluated'" class="button secondary" type="button" :aria-pressed="editingPublishedGrade" :disabled="valuationSavePending" @click="togglePublishedGradeEditing">
-                  {{ editingPublishedGrade ? 'Terminar edición' : 'Editar nota publicada' }}
-                </button>
-              </div>
-              <p v-if="editingPublishedGrade" class="alert warning">La evaluación seguirá publicada. Guarda cada corrección para actualizar la nota.</p>
-              <div v-if="selected.valuations.length" class="valuation-grid evaluation-valuation-grid">
-                <article v-for="val in selected.valuations" :key="val.id" class="valuation-editor" :class="{ 'valuation-editor--confirmed': val.confirmed }">
-                  <div class="valuation-editor-header">
-                    <div><span class="eyebrow">{{ val.dimension }}<template v-if="val.maxPoints != null"> · {{ val.maxPoints }} puntos</template></span><strong>{{ val.criterion }}</strong></div>
-                    <span v-if="val.confirmed" class="status" data-status="evaluated">Confirmado</span>
-                    <span v-else class="status">Pendiente</span>
-                  </div>
-                  <div class="valuation-ai-hint">Sugerencia IA: <strong>{{ val.aiValue === null ? 'No determinable' : LEVEL_LABELS[val.aiValue] }}</strong></div>
-                  <p v-if="val.aiExplanation" class="valuation-ai-explanation">{{ val.aiExplanation }}</p>
-                  <div class="valuation-editor-fields">
-                    <label>Nivel docente
-                      <select v-model.number="editingValues[val.id].teacherValue" :disabled="(selected.status === 'evaluated' && !editingPublishedGrade) || savingValuation[val.id]">
-                        <option v-for="n in [1, 2, 3, 4]" :key="n" :value="n">{{ LEVEL_LABELS[n] }}</option>
-                      </select>
-                    </label>
-                    <label>Comentario docente
-                      <textarea v-model="editingValues[val.id].teacherComment" rows="2" maxlength="1000" :disabled="(selected.status === 'evaluated' && !editingPublishedGrade) || savingValuation[val.id]" placeholder="Opcional: explica tu decisión." />
-                    </label>
-                  </div>
-                  <button v-if="selected.status !== 'evaluated' || editingPublishedGrade" class="button secondary" type="button" :disabled="savingValuation[val.id]" @click="saveValuation(val.id)">
-                    <LoaderCircleIcon v-if="savingValuation[val.id]" class="ui-icon icon-spin" aria-hidden="true" />
-                    <CircleCheckIcon v-else class="ui-icon" aria-hidden="true" />
-                    {{ savingValuation[val.id] ? 'Guardando…' : selected.status === 'evaluated' ? 'Guardar corrección' : val.confirmed ? 'Actualizar criterio' : 'Confirmar criterio' }}
-                  </button>
-                </article>
-              </div>
-              <p v-else class="empty-inline">No hay criterios de rúbrica preparados para esta entrega.</p>
-            </section>
-
-            <section v-else-if="evaluationTab === 'indicators'" class="evaluation-tab-panel" role="tabpanel">
-              <div class="evaluation-tab-title"><div><h3>Resultados de aprendizaje</h3><p class="muted">Evidencia conversacional del estudiante y producto final.</p></div></div>
-              <div v-if="selected.aiLearningOutcomeAssessments.length" class="learning-outcome-list">
-                <article v-for="assessment in selected.aiLearningOutcomeAssessments" :key="assessment.learningOutcome" class="learning-outcome-card">
-                  <div class="learning-outcome-heading"><strong>{{ assessment.learningOutcome }}</strong><span>{{ assessment.score === null ? 'No determinable' : `${assessment.score}/100` }}</span></div>
-                  <div class="learning-outcome-rationale"><strong>{{ assessment.score === null ? 'Qué faltó para determinarlo' : 'Por qué la IA asignó esta nota' }}</strong><p>{{ assessment.explanation }}</p></div>
-                  <ul v-if="assessment.evidence.length"><li class="learning-outcome-evidence-label">Evidencia considerada</li><li v-for="item in assessment.evidence" :key="item">{{ item }}</li></ul>
-                </article>
-              </div>
-              <p v-else class="empty-inline">La actividad no tiene resultados de aprendizaje asociados o aún no se analizaron.</p>
-            </section>
-
-            <section v-else class="evaluation-tab-panel" role="tabpanel">
-              <div v-if="selected.aiPromptAssessment" class="prompt-assessment-review evaluation-prompt-assessment">
-                <div class="prompt-assessment-heading"><div><span class="eyebrow">Resumen del proceso</span><h3>Valoración de prompts</h3></div><strong>{{ selected.aiPromptAssessment.scorePercentage === null ? 'No determinable' : `${selected.aiPromptAssessment.scorePercentage}%` }}</strong></div>
-                <p>{{ selected.aiPromptAssessment.summary }}</p>
-                <section class="prompt-dimension-chart" aria-label="Gráfico de notas y justificaciones por dimensión">
-                  <div class="prompt-dimension-chart-heading"><div><h4>Indicadores de calidad</h4><p class="muted">Nota y evidencia que explica cada valoración.</p></div><span>Escala 1–4</span></div>
-                  <ol class="prompt-dimension-list">
-                    <li v-for="dimension in PROMPT_DIMENSION_LABELS" :key="dimension.key" class="prompt-dimension-item">
-                      <div class="prompt-dimension-heading"><strong>{{ dimension.label }}</strong><span>{{ selected.aiPromptAssessment.dimensions[dimension.key] === null ? 'No determinable' : `${selected.aiPromptAssessment.dimensions[dimension.key]}/4` }}</span></div>
-                      <div class="prompt-dimension-track" role="progressbar" :aria-label="`Nota de ${dimension.label}`" aria-valuemin="0" aria-valuemax="4" :aria-valuenow="selected.aiPromptAssessment.dimensions[dimension.key] ?? undefined" :aria-valuetext="selected.aiPromptAssessment.dimensions[dimension.key] === null ? 'No determinable' : `${selected.aiPromptAssessment.dimensions[dimension.key]} de 4`"><span :style="{ width: promptDimensionWidth(selected.aiPromptAssessment.dimensions[dimension.key]) }" /></div>
-                      <p class="prompt-dimension-explanation">{{ selected.aiPromptAssessment.dimensionExplanations?.[dimension.key] || 'No se guardó una justificación para esta dimensión.' }}</p>
-                    </li>
-                  </ol>
-                </section>
-                <h4 class="ordered-prompt-list-title">Prompts individuales, en orden</h4>
-                <ol class="ordered-prompt-list">
-                  <li v-for="(prompt, index) in selected.aiPromptAssessment.prompts" :key="prompt.sequence">
-                    <div class="ordered-prompt-heading"><span>Prompt {{ index + 1 }} · {{ PROMPT_PURPOSE_LABELS[prompt.purpose] }}</span><strong>{{ prompt.score === null ? 'No determinable' : `${prompt.score}/4` }}</strong></div>
-                    <blockquote>{{ prompt.content }}</blockquote><p><strong>Por qué:</strong> {{ prompt.explanation }}</p>
-                  </li>
-                </ol>
-              </div>
-              <p v-else class="empty-inline">Todavía no hay una valoración de prompts para esta entrega.</p>
-            </section>
-          </section>
-
-          <aside class="panel evaluation-evidence-panel" aria-label="Evidencias de la entrega">
-            <h2>Evidencias</h2>
-            <details class="evaluation-evidence-item">
-              <summary><strong>Producto final</strong><span>Consultar entrega</span></summary>
-              <div class="evaluation-evidence-content"><p class="evidence-text">{{ selected.productText || 'Sin contenido de texto.' }}</p>
-                <a v-if="selected.productUrl" class="inline-icon-link" :href="selected.productUrl" target="_blank" rel="noopener">Abrir enlace <ExternalLinkIcon class="ui-icon" aria-hidden="true" /></a>
-                <button v-if="selected.fileName" class="button secondary" type="button" @click="downloadFile"><DownloadIcon class="ui-icon" aria-hidden="true" />Descargar {{ selected.fileName }}</button>
-              </div>
-            </details>
-            <details v-if="selected.aiDeclaration" class="evaluation-evidence-item">
-              <summary><strong>Declaración de IA</strong><span>{{ usageLabel(selected.aiDeclaration.usageLevel) }}</span></summary>
-              <dl class="evaluation-evidence-content"><dt>Herramienta</dt><dd>{{ selected.aiDeclaration.toolName }}</dd><dt>Nivel declarado</dt><dd>{{ usageLabel(selected.aiDeclaration.usageLevel) }}</dd><dt>Nivel detectado</dt><dd>{{ usageLabel(selected.aiDeclaration.detectedUsageLevel) }}</dd><dt>Propósito</dt><dd>{{ selected.aiDeclaration.purpose || 'No aplica o no fue declarado.' }}</dd><dt>Resumen de prompts</dt><dd>{{ selected.aiDeclaration.promptSummary }}</dd></dl>
-            </details>
-            <details v-if="selected.logbook" class="evaluation-evidence-item">
-              <summary><strong>Bitácora</strong><span>Ideas y decisiones</span></summary>
-              <dl class="evaluation-evidence-content"><dt>Ideas iniciales</dt><dd>{{ selected.logbook.initialIdeas }}</dd><dt>Validaciones y decisiones</dt><dd>{{ selected.logbook.validationsAndDecisions }}</dd><dt>Reflexión final</dt><dd>{{ selected.logbook.finalReflection }}</dd></dl>
-            </details>
-            <details v-if="selected.aiConversation?.messages.length" class="evaluation-evidence-item conversation-accordion">
-              <summary class="conversation-accordion-summary"><span><strong>Conversación con IA</strong><small>{{ selected.aiConversation.messages.length }} mensajes registrados</small></span><span class="conversation-accordion-indicator" aria-hidden="true">+</span></summary>
-              <div class="conversation-accordion-content"><div class="valuation-panel-header"><p class="muted">Mensajes ordenados cronológicamente.</p><button class="button secondary" type="button" @click="downloadConversation"><FileDownIcon class="ui-icon" aria-hidden="true" />Exportar TXT</button></div><ol class="conversation-transcript"><li v-for="item in selected.aiConversation.messages" :key="item.id" :data-role="item.role"><strong>Mensaje {{ item.sequence + 1 }} · {{ item.role === 'student' ? 'Estudiante' : 'IA' }}</strong><p>{{ item.content }}</p></li></ol></div>
-            </details>
-            <button v-if="selected.aiPromptAssessment" class="evaluation-evidence-link" type="button" @click="evaluationTab = 'prompts'"><strong>Prompts destacados</strong><span>{{ selected.aiPromptAssessment.prompts.length }} mensajes del estudiante · Ver valoración</span></button>
-          </aside>
-        </div>
-
-        <section class="panel evaluation-final-panel">
-          <div class="evaluation-final-grade">
-            <div><span class="eyebrow">Nota sugerida por IA</span><strong>{{ selected.aiSuggestedGradePercentage == null ? 'No determinable' : `${selected.aiSuggestedGradePercentage}%` }}</strong></div>
-            <div><span class="eyebrow">Nota final del docente</span>
-              <form v-if="selected.status === 'evaluated'" class="published-grade-form" @submit.prevent="savePublishedGrade"><label>Nota publicada (0–100)<input v-model.number="publishedGradeDraft" type="number" min="0" max="100" step="0.01" required :disabled="savingPublishedGrade || valuationSavePending" /></label><button class="button secondary" :disabled="savingPublishedGrade || valuationSavePending || !validPublishedGrade || publishedGradeDraft === selected.teacherGradePercentage">Guardar nota</button></form>
-              <strong v-else>{{ selected.teacherGradePercentage == null ? 'Pendiente' : `${selected.teacherGradePercentage}%` }}</strong>
-            </div>
+            <ol class="conversation-transcript">
+              <li
+                v-for="item in selected.aiConversation.messages"
+                :key="item.id"
+                :data-role="item.role"
+                :data-conversation-sequence="item.sequence"
+              >
+                <strong>Mensaje {{ item.sequence + 1 }} · {{ item.role === 'student' ? 'Estudiante' : 'IA' }}</strong>
+                <p>{{ item.content }}</p>
+              </li>
+            </ol>
           </div>
-          <label class="evaluation-feedback-field">Retroalimentación al estudiante
-            <textarea v-model="feedbackDraft" rows="4" maxlength="5000" :disabled="selected.status === 'evaluated'" placeholder="La IA propone un resumen coherente con los criterios; puedes editarlo antes de publicar." />
-          </label>
-          <div class="evaluation-final-actions">
-            <p v-if="selected.status !== 'evaluated'" class="muted">La publicación requiere confirmar todos los criterios de la rúbrica.</p>
-            <span v-else class="status" data-status="evaluated">Evaluación publicada</span>
-            <button v-if="selected.status !== 'evaluated'" class="button secondary" type="button" :disabled="savingFeedback" @click="saveFeedback"><LoaderCircleIcon v-if="savingFeedback" class="ui-icon icon-spin" aria-hidden="true" /><SaveIcon v-else class="ui-icon" aria-hidden="true" />{{ savingFeedback ? 'Guardando…' : 'Guardar borrador' }}</button>
-            <button v-if="selected.status !== 'evaluated'" class="button primary" type="button" :disabled="closingEvaluation || !allConfirmed()" @click="closeEvaluation"><LoaderCircleIcon v-if="closingEvaluation" class="ui-icon icon-spin" aria-hidden="true" /><MegaphoneIcon v-else class="ui-icon" aria-hidden="true" />{{ closingEvaluation ? 'Publicando…' : 'Publicar evaluación' }}</button>
+        </details>
+
+        <section v-if="selected.aiPromptAssessment" class="prompt-assessment-review">
+          <div class="prompt-assessment-heading">
+            <div>
+              <span class="eyebrow">Indicador auxiliar</span>
+              <h3>Valoración de prompts</h3>
+            </div>
+            <strong>
+              {{ selected.aiPromptAssessment.scorePercentage === null
+                ? 'No determinable'
+                : `${selected.aiPromptAssessment.scorePercentage}%` }}
+            </strong>
+          </div>
+          <p>{{ selected.aiPromptAssessment.summary }}</p>
+          <section class="prompt-dimension-chart" aria-label="Gráfico de notas y justificaciones por dimensión">
+            <div class="prompt-dimension-chart-heading">
+              <div>
+                <h4>Valoración por dimensiones</h4>
+                <p class="muted">Cada barra representa la nota de una dimensión; debajo se explica la evidencia que la sustenta.</p>
+              </div>
+              <span>Escala 1–4</span>
+            </div>
+            <ol class="prompt-dimension-list">
+              <li v-for="dimension in PROMPT_DIMENSION_LABELS" :key="dimension.key" class="prompt-dimension-item">
+                <div class="prompt-dimension-heading">
+                  <strong>{{ dimension.label }}</strong>
+                  <span>
+                    {{ selected.aiPromptAssessment.dimensions[dimension.key] === null
+                      ? 'No determinable'
+                      : `${selected.aiPromptAssessment.dimensions[dimension.key]}/4` }}
+                  </span>
+                </div>
+                <div
+                  class="prompt-dimension-track"
+                  role="progressbar"
+                  :aria-label="`Nota de ${dimension.label}`"
+                  aria-valuemin="0"
+                  aria-valuemax="4"
+                  :aria-valuenow="selected.aiPromptAssessment.dimensions[dimension.key] ?? undefined"
+                  :aria-valuetext="selected.aiPromptAssessment.dimensions[dimension.key] === null
+                    ? 'No determinable'
+                    : `${selected.aiPromptAssessment.dimensions[dimension.key]} de 4`"
+                >
+                  <span :style="{ width: promptDimensionWidth(selected.aiPromptAssessment.dimensions[dimension.key]) }" />
+                </div>
+                <p class="prompt-dimension-explanation">
+                  {{ selected.aiPromptAssessment.dimensionExplanations?.[dimension.key]
+                    || 'No se guardó una justificación para esta dimensión.' }}
+                </p>
+              </li>
+            </ol>
+          </section>
+          <ol class="ordered-prompt-list">
+            <li
+              v-for="(prompt, index) in selected.aiPromptAssessment.prompts"
+              :key="prompt.sequence"
+            >
+              <div class="ordered-prompt-heading">
+                <span>Prompt {{ index + 1 }} · {{ PROMPT_PURPOSE_LABELS[prompt.purpose] }}</span>
+                <strong>{{ prompt.score === null ? 'No determinable' : `${prompt.score}/4` }}</strong>
+              </div>
+              <blockquote>{{ prompt.content }}</blockquote>
+              <p><strong>Por qué:</strong> {{ prompt.explanation }}</p>
+            </li>
+          </ol>
+          <p class="muted">
+            Esta valoración examina la calidad del proceso de interacción con IA; es orientativa y
+            queda sujeta a la revisión del docente.
+          </p>
+        </section>
+
+        <!-- Bitácora -->
+        <template v-if="selected.logbook">
+          <h3>Bitácora</h3>
+          <dl>
+            <dt>Ideas iniciales</dt><dd>{{ selected.logbook.initialIdeas }}</dd>
+            <dt>Prompts</dt><dd>{{ selected.logbook.prompts }}</dd>
+            <dt>Validaciones y decisiones</dt><dd>{{ selected.logbook.validationsAndDecisions }}</dd>
+            <dt>Reflexión final</dt><dd>{{ selected.logbook.finalReflection }}</dd>
+          </dl>
+        </template>
+
+        <!-- Declaración de IA -->
+        <template v-if="selected.aiDeclaration">
+          <h3>Declaración de IA</h3>
+          <p v-if="selected.aiDeclaration.usageDiscrepancy" class="alert error">
+            El nivel detectado difiere del nivel declarado.
+          </p>
+          <dl>
+            <dt>Herramienta</dt><dd>{{ selected.aiDeclaration.toolName }}</dd>
+            <dt>Nivel declarado</dt><dd>{{ selected.aiDeclaration.usageLevel }}</dd>
+            <dt>Nivel detectado</dt><dd>{{ selected.aiDeclaration.detectedUsageLevel ?? 'Pendiente' }}</dd>
+            <dt>Propósito</dt><dd>{{ selected.aiDeclaration.purpose }}</dd>
+            <dt>Resumen de prompts</dt><dd>{{ selected.aiDeclaration.promptSummary }}</dd>
+          </dl>
+        </template>
+
+        <!-- ─── Panel de valoraciones ──────────────────────────────────────── -->
+        <section v-if="selected.aiAnalyzedAt || selected.aiStrengths || selected.aiImprovements || selected.aiComparison" class="ai-analysis-summary">
+          <h3>Resultado del motor IA</h3>
+          <p class="muted">Valoración preliminar por criterio; la IA no asigna una calificación final.</p>
+          <p v-if="selected.aiStrengths"><strong>Qué hizo bien:</strong> {{ selected.aiStrengths }}</p>
+          <p v-if="selected.aiImprovements"><strong>Qué debe mejorar:</strong> {{ selected.aiImprovements }}</p>
+          <p v-if="selected.aiComparison"><strong>Comparación declaración/evidencia:</strong> {{ selected.aiComparison }}</p>
+        </section>
+
+        <section v-if="selected.aiAnalyzedAt" class="understanding-assessment">
+          <div class="understanding-heading">
+            <div>
+              <span class="eyebrow">Indicador auxiliar</span>
+              <h3>Comprensión del tema y propósito</h3>
+            </div>
+            <strong class="understanding-score">
+              {{ selected.aiUnderstandingScore ?? '—' }}<small>/100</small>
+            </strong>
+          </div>
+          <div
+            class="understanding-meter"
+            role="progressbar"
+            aria-label="Comprensión estimada por IA"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuenow="selected.aiUnderstandingScore ?? undefined"
+          >
+            <span :style="{ width: `${selected.aiUnderstandingScore ?? 0}%` }" />
+          </div>
+          <p class="muted">
+            Estimación diagnóstica basada en evidencia; no constituye una calificación y debe ser revisada por el docente.
+          </p>
+          <p>{{ selected.aiUnderstandingExplanation }}</p>
+
+          <div v-if="selected.aiLearningOutcomeAssessments.length" class="learning-outcome-list">
+            <article
+              v-for="assessment in selected.aiLearningOutcomeAssessments"
+              :key="assessment.learningOutcome"
+              class="learning-outcome-card"
+            >
+              <div class="learning-outcome-heading">
+                <strong>{{ assessment.learningOutcome }}</strong>
+                <span>{{ assessment.score === null ? 'No determinable' : `${assessment.score}/100` }}</span>
+              </div>
+              <div class="learning-outcome-rationale">
+                <strong>Por qué la IA asignó esta nota</strong>
+                <p>{{ assessment.explanation }}</p>
+              </div>
+              <ul v-if="assessment.evidence.length">
+                <li class="learning-outcome-evidence-label">Evidencia considerada</li>
+                <li v-for="item in assessment.evidence" :key="item">{{ item }}</li>
+              </ul>
+            </article>
           </div>
         </section>
-      </template>
 
-      <div v-else class="empty-state panel">No hay entregas registradas para esta actividad.</div>
+        <section v-if="selected.aiAnalyzedAt || selected.status === 'evaluated'" class="grade-suggestion">
+          <div>
+            <span class="eyebrow">Referencia para el docente</span>
+            <h3>Sugerencia porcentual de la IA</h3>
+          </div>
+          <div class="grade-comparison">
+            <article>
+              <span>Sugerencia IA</span>
+              <strong>
+                {{ selected.aiSuggestedGradePercentage === null
+                  ? 'No determinable'
+                  : `${selected.aiSuggestedGradePercentage}%` }}
+              </strong>
+            </article>
+            <article>
+              <span>Decisión docente confirmada</span>
+              <form v-if="selected.status === 'evaluated'" class="published-grade-form" @submit.prevent="savePublishedGrade">
+                <label>
+                  Nota publicada (0–100)
+                  <input v-model.number="publishedGradeDraft" type="number" min="0" max="100" step="0.01" required :disabled="savingPublishedGrade || valuationSavePending" />
+                </label>
+                <button class="button secondary" :disabled="savingPublishedGrade || valuationSavePending || !validPublishedGrade || publishedGradeDraft === selected.teacherGradePercentage">
+                  {{ savingPublishedGrade ? 'Guardando…' : 'Guardar nota' }}
+                </button>
+              </form>
+              <strong v-else>
+                {{ selected.teacherGradePercentage === null
+                  ? 'Pendiente'
+                  : `${selected.teacherGradePercentage}%` }}
+              </strong>
+            </article>
+          </div>
+          <div
+            v-if="selected.aiSuggestedGradePercentage !== null"
+            class="suggested-grade-meter"
+            role="progressbar"
+            aria-label="Nota porcentual sugerida por IA"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuenow="selected.aiSuggestedGradePercentage"
+          >
+            <span :style="{ width: `${selected.aiSuggestedGradePercentage}%` }" />
+          </div>
+          <p class="muted">
+            Se calcula con todos los niveles 1–4 sugeridos para la rúbrica. Es una referencia
+            preliminar: no publica ni reemplaza la calificación decidida por el docente.
+          </p>
+        </section>
 
+        <template v-if="selected.valuations.length > 0">
+          <div class="valuation-panel-header">
+            <h3>Valoración por criterio</h3>
+            <span
+              v-if="selected.status === 'evaluated'"
+              class="status"
+              data-status="evaluated"
+            >Publicada</span>
+          </div>
+
+          <div v-if="selected.status === 'evaluated'" class="published-grade-editor">
+            <button
+              class="button secondary"
+              type="button"
+              :aria-pressed="editingPublishedGrade"
+              :disabled="valuationSavePending"
+              @click="togglePublishedGradeEditing"
+            >
+              {{ editingPublishedGrade ? 'Terminar edición' : 'Editar nota publicada' }}
+            </button>
+            <p v-if="editingPublishedGrade" class="muted" role="status">
+              Corrige los niveles de la rúbrica y guarda cada criterio para actualizar la nota del estudiante.
+              La evaluación permanece publicada. Al terminar se descartan los cambios que no hayas guardado.
+            </p>
+          </div>
+
+          <div class="valuation-grid">
+            <div
+              v-for="val in selected.valuations"
+              :key="val.id"
+              class="valuation-editor"
+              :class="{ 'valuation-editor--confirmed': val.confirmed }"
+            >
+              <div class="valuation-editor-header">
+                <div>
+                  <span class="eyebrow">{{ val.dimension }}</span>
+                  <strong>{{ val.criterion }}</strong>
+                </div>
+                <span v-if="val.confirmed" class="status" data-status="evaluated">Confirmado</span>
+                <span v-else class="status">Pendiente</span>
+              </div>
+
+              <div class="valuation-ai-hint" v-if="val.aiValue !== null">
+                Sugerencia IA: <strong>{{ LEVEL_LABELS[val.aiValue] }}</strong>
+              </div>
+              <p v-if="val.aiExplanation" class="valuation-ai-explanation">{{ val.aiExplanation }}</p>
+
+              <div class="valuation-editor-fields">
+                <label>
+                  Nivel docente
+                  <select
+                    v-model.number="editingValues[val.id].teacherValue"
+                    :disabled="(selected.status === 'evaluated' && !editingPublishedGrade) || savingValuation[val.id]"
+                  >
+                    <option v-for="n in [1, 2, 3, 4]" :key="n" :value="n">
+                      {{ LEVEL_LABELS[n] }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  Comentario
+                  <textarea
+                    v-model="editingValues[val.id].teacherComment"
+                    rows="2"
+                    maxlength="1000"
+                    :disabled="(selected.status === 'evaluated' && !editingPublishedGrade) || savingValuation[val.id]"
+                    placeholder="Opcional — explica el nivel asignado"
+                  />
+                </label>
+              </div>
+
+              <button
+                v-if="selected.status !== 'evaluated' || editingPublishedGrade"
+                class="button secondary"
+                type="button"
+                :disabled="savingValuation[val.id]"
+                @click="saveValuation(val.id)"
+              >
+                <LoaderCircleIcon v-if="savingValuation[val.id]" class="ui-icon icon-spin" aria-hidden="true" />
+                <CircleCheckIcon v-else class="ui-icon" aria-hidden="true" />
+                {{ savingValuation[val.id] ? 'Guardando…' : selected.status === 'evaluated' ? 'Guardar corrección' : val.confirmed ? 'Actualizar criterio' : 'Confirmar criterio' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Cerrar evaluación -->
+          <div v-if="selected.status !== 'evaluated'" class="valuation-close-row">
+            <p class="muted valuation-close-hint">
+              {{ allConfirmed()
+                ? 'Todos los criterios están confirmados. Puedes publicar la evaluación.'
+                : `Confirma todos los criterios antes de publicar (${selected.valuations.filter(v => v.confirmed).length}/${selected.valuations.length} listos).`
+              }}
+            </p>
+            <button
+              class="button primary"
+              type="button"
+              :disabled="closingEvaluation"
+              @click="closeEvaluation"
+            >
+              <LoaderCircleIcon v-if="closingEvaluation" class="ui-icon icon-spin" aria-hidden="true" />
+              <MegaphoneIcon v-else class="ui-icon" aria-hidden="true" />
+              {{ closingEvaluation ? 'Publicando…' : 'Publicar evaluación' }}
+            </button>
+          </div>
+        </template>
+
+
+        <section v-if="selected?.status !== 'evaluated'" class="feedback-editor">
+          <h3>Retroalimentación general</h3>
+          <textarea v-model="feedbackDraft" rows="5" maxlength="5000" placeholder="Escribe una retroalimentación general para el estudiante." />
+          <button class="button secondary" type="button" :disabled="savingFeedback" @click="saveFeedback">
+            <LoaderCircleIcon v-if="savingFeedback" class="ui-icon icon-spin" aria-hidden="true" />
+            <SaveIcon v-else class="ui-icon" aria-hidden="true" />
+            {{ savingFeedback ? 'Guardando…' : 'Guardar retroalimentación' }}
+          </button>
+        </section>
+      </article>
+
+      <div v-else class="empty-state panel">
+        Selecciona una entrega para consultar su evidencia y evaluar.
+      </div>
     </section>
   </main>
 </template>

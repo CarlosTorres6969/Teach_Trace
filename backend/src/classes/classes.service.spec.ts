@@ -2,13 +2,6 @@ import { UserRole } from '../entities/user.entity';
 import { ClassesService } from './classes.service';
 
 describe('ClassesService', () => {
-  it('permite guardar varias competencias normalizadas sin modificar las actividades', async () => {
-    const academicClass = { id: 10, teacher: { id: 3 }, competencies: [] };
-    const classes = { findOne: jest.fn().mockResolvedValue(academicClass), save: jest.fn(async (value) => value) };
-    const service = new ClassesService(classes as never, {} as never, {} as never, {} as never, {} as never);
-    await expect(service.updateCompetencies(3, 10, ['  Analiza evidencia  ', 'Valida decisiones'])).resolves.toEqual({ id: 10, competencies: ['Analiza evidencia', 'Valida decisiones'] });
-    expect(classes.findOne).toHaveBeenCalledWith({ where: { id: 10, teacher: { id: 3 } } });
-  });
   it('crea una clase con nombre, sección, código y periodo académico', async () => {
     const classes = {
       findOne: jest.fn().mockResolvedValue(null),

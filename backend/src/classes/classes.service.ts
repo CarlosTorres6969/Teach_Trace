@@ -41,7 +41,6 @@ export class ClassesService {
         section: input.section.trim(),
         code,
         period: input.period.trim(),
-        competencies: this.normalizeCompetencies(input.competencies ?? []),
         teacher,
       }),
     );
@@ -114,24 +113,6 @@ export class ClassesService {
       invitationEmailSent,
       enrollmentEmailSent,
     };
-  }
-
-  async updateCompetencies(teacherId: number, classId: number, competencies: string[]) {
-    const academicClass = await this.ownedClass(teacherId, classId);
-    academicClass.competencies = this.normalizeCompetencies(competencies);
-    await this.classes.save(academicClass);
-    return { id: classId, competencies: academicClass.competencies };
-  }
-
-  private normalizeCompetencies(values: string[]) {
-    if (!Array.isArray(values) || values.length > 20 || values.some((value) => typeof value !== 'string' || !value.trim() || value.trim().length > 500)) {
-      throw new BadRequestException('Registra hasta 20 competencias con contenido y hasta 500 caracteres cada una');
-    }
-    const normalized = values.map((value) => value.trim());
-    if (new Set(normalized.map((value) => value.toLowerCase())).size !== normalized.length) {
-      throw new BadRequestException('Las competencias de la clase no pueden repetirse');
-    }
-    return normalized;
   }
 
   async enrollStudents(
@@ -342,7 +323,6 @@ export class ClassesService {
       id: academicClass.id,
       ...this.classDetails(academicClass),
       studentCount: enrollments.length,
-      competencies: academicClass.competencies ?? [],
       students: enrollments.map((enrollment) => ({
         id: enrollment.student.id,
         name: enrollment.student.name,

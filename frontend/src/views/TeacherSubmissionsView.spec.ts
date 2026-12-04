@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import TeacherSubmissionsView from './TeacherSubmissionsView.vue';
 
@@ -151,27 +151,24 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     return valuation;
   }
 
-  async function selectTab(wrapper: VueWrapper, title: string) {
-    await wrapper.findAll('.evaluation-indicator-tabs button').find((button) => button.text() === title)!.trigger('click');
-  }
-
   async function openPublishedGrade() {
     const wrapper = mount(TeacherSubmissionsView, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
     });
     await flushPromises();
-    await selectTab(wrapper, 'Criterios');
+    await wrapper.get('.submission-list button').trigger('click');
+    await flushPromises();
     return wrapper;
   }
 
   it('corrige la nota publicada y mantiene la evaluación publicada', async () => {
     const valuation = publishedGrade();
     const wrapper = await openPublishedGrade();
-    const controls = wrapper.get('.evaluation-tab-title');
+    const controls = wrapper.get('.published-grade-editor');
     expect(wrapper.get('.valuation-editor select').attributes('disabled')).toBeDefined();
     expect(wrapper.find('.valuation-editor button').exists()).toBe(false);
     await controls.get('button').trigger('click');
-    expect(wrapper.text()).toContain('Guarda cada corrección');
+    expect(controls.text()).toContain('guarda cada criterio');
     expect(wrapper.get('.valuation-editor select').attributes('disabled')).toBeUndefined();
     await wrapper.get('.valuation-editor select').setValue('4');
     await wrapper.get('.valuation-editor textarea').setValue('Corrección revisada');
@@ -188,7 +185,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     await flushPromises();
     expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('100');
     expect(wrapper.get('.valuation-save-toast').text()).toContain('Nota publicada actualizada');
-    expect(wrapper.get('.evaluation-decisions-heading [data-status="evaluated"]').text()).toBe('Publicada');
+    expect(wrapper.get('.valuation-panel-header [data-status="evaluated"]').text()).toBe('Publicada');
     expect(wrapper.find('.valuation-close-row').exists()).toBe(false);
     expect(wrapper.text()).toContain('Sugerencia original de IA.');
     await controls.get('button').trigger('click');
@@ -200,10 +197,10 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
   it('descarta únicamente los cambios de nota que no se hayan guardado', async () => {
     publishedGrade();
     const wrapper = await openPublishedGrade();
-    await wrapper.get('.evaluation-tab-title button').trigger('click');
+    await wrapper.get('.published-grade-editor button').trigger('click');
     await wrapper.get('.valuation-editor select').setValue('4');
     await wrapper.get('.valuation-editor textarea').setValue('Borrador sin guardar');
-    await wrapper.get('.evaluation-tab-title button').trigger('click');
+    await wrapper.get('.published-grade-editor button').trigger('click');
     expect((wrapper.get('.valuation-editor select').element as HTMLSelectElement).value).toBe('3');
     expect((wrapper.get('.valuation-editor textarea').element as HTMLTextAreaElement).value).toBe('Comentario publicado');
     expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('66.67');
@@ -214,7 +211,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
   it('conserva la nota publicada si falla el guardado y permite reintentar', async () => {
     publishedGrade();
     const wrapper = await openPublishedGrade();
-    await wrapper.get('.evaluation-tab-title button').trigger('click');
+    await wrapper.get('.published-grade-editor button').trigger('click');
     await wrapper.get('.valuation-editor select').setValue('4');
     apiMock.mockRejectedValueOnce(new Error('No fue posible guardar la corrección'));
     await wrapper.get('.valuation-editor button').trigger('click');
@@ -231,11 +228,10 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
   it('vuelve a bloquear los campos al abrir otra vez una entrega publicada', async () => {
     publishedGrade();
     const wrapper = await openPublishedGrade();
-    await wrapper.get('.evaluation-tab-title button').trigger('click');
-    await wrapper.get('.evaluation-submission-options button').trigger('click');
+    await wrapper.get('.published-grade-editor button').trigger('click');
+    await wrapper.get('.submission-list button').trigger('click');
     await flushPromises();
-    await selectTab(wrapper, 'Criterios');
-    expect(wrapper.get('.evaluation-tab-title button').text()).toBe('Editar nota publicada');
+    expect(wrapper.get('.published-grade-editor button').text()).toBe('Editar nota publicada');
     expect(wrapper.get('.valuation-editor select').attributes('disabled')).toBeDefined();
     wrapper.unmount();
   });
@@ -250,7 +246,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
       return base(path, options);
     });
     const wrapper = await openPublishedGrade();
-    const form = wrapper.get('.evaluation-final-panel .published-grade-form');
+    const form = wrapper.get('.grade-comparison .published-grade-form');
     expect(form.get('input').attributes()).toMatchObject({ type: 'number', min: '0', max: '100', step: '0.01' });
     for (const grade of [90.48, 0, 100, 82.25]) {
       await form.get('input').setValue(String(grade));
@@ -258,9 +254,9 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
       await flushPromises();
       expect(apiMock).toHaveBeenLastCalledWith('/teacher/submissions/7/published-grade', { method: 'PUT', body: JSON.stringify({ gradePercentage: grade }) });
       expect((form.get('input').element as HTMLInputElement).value).toBe(String(grade));
-      expect(wrapper.get('.evaluation-decisions-heading [data-status="evaluated"]').text()).toBe('Publicada');
+      expect(wrapper.get('.valuation-panel-header [data-status="evaluated"]').text()).toBe('Publicada');
     }
-    await wrapper.get('.evaluation-tab-title button').trigger('click');
+    await wrapper.get('.published-grade-editor button').trigger('click');
     await wrapper.get('.valuation-editor select').setValue('4');
     await wrapper.get('.valuation-editor button').trigger('click');
     await flushPromises();
@@ -308,7 +304,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
         global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
       });
       await flushPromises();
-      await wrapper.get('.evaluation-submission-options button').trigger('click');
+      await wrapper.get('.submission-list button').trigger('click');
       await flushPromises();
       await wrapper.findAll('button').find((button) => button.text().includes('Descargar trabajo.pdf'))!.trigger('click');
       await flushPromises();
@@ -330,6 +326,8 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
         stubs: { RouterLink: { template: '<a><slot /></a>' } },
       },
     });
+    await flushPromises();
+    await wrapper.get('.submission-list button').trigger('click');
     await flushPromises();
 
     const labels = wrapper.findAll('dt').map((item) => item.text());
@@ -385,65 +383,43 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     expect(wrapper.findAll('.teacher-submissions-nav .ui-icon')).toHaveLength(2);
   });
 
-  it('organiza los indicadores en pestañas y conserva las evidencias en acordeones', async () => {
-    const wrapper = mount(TeacherSubmissionsView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } });
-    await flushPromises();
-    expect(wrapper.text()).toContain('82/100');
-    expect(wrapper.text()).toContain('Nota sugerida por IA');
-    expect(wrapper.text()).toContain('66.67%');
-    expect(wrapper.text()).toContain('el docente decide y publica la nota final');
-    expect(wrapper.find('.ordered-prompt-list').exists()).toBe(false);
-    await selectTab(wrapper, 'Resultados');
-    expect(wrapper.text()).toContain('Argumenta una solución usando evidencia verificable.');
-    expect(wrapper.text()).toContain('Contrasta dos casos en el producto final.');
-    await selectTab(wrapper, 'Prompts');
-    expect(wrapper.text()).toContain('Valoración de prompts');
-    expect(wrapper.text()).toContain('Pertinencia4/4');
-    expect(wrapper.text()).toContain('Verificación2/4');
-    const transcript = wrapper.findAll('.conversation-transcript li');
-    expect(transcript).toHaveLength(4);
-    expect(transcript[0].text()).toContain('Primer prompt para contrastar evidencia.');
-    expect(transcript[1].text()).toContain('Primera respuesta.');
-    expect(transcript[2].text()).toContain('Segundo prompt para refinar la conclusión.');
-    const prompts = wrapper.findAll('.ordered-prompt-list li');
-    expect(prompts).toHaveLength(2);
-    expect(prompts[0].text()).toContain('Prompt 1 · Verificación');
-    expect(prompts[1].text()).toContain('Prompt 2 · Refinamiento');
-    expect(wrapper.find('.conversation-accordion').attributes('open')).toBeUndefined();
-    wrapper.unmount();
-  });
-
-  it('pondera los criterios 70/30 al confirmar sin volver a cargar la entrega', async () => {
-    const base = apiMock.getMockImplementation()!;
-    let detailRequests = 0;
-    const valuations = [
-      { id: 21, criterion: 'Argumentación', dimension: 'Criterio 1', aiValue: 4, aiExplanation: 'Argumentación verificable.', teacherValue: null, teacherComment: '', confirmed: false, maxPoints: 70 },
-      { id: 22, criterion: 'Pruebas', dimension: 'Criterio 2', aiValue: 1, aiExplanation: 'No aporta pruebas.', teacherValue: null, teacherComment: '', confirmed: false, maxPoints: 30 },
-    ];
-    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
-      if (options?.method === 'PUT') {
-        const id = Number(path.split('/').at(-1));
-        return { ...valuations.find((valuation) => valuation.id === id), ...JSON.parse(String(options.body)), confirmed: true };
-      }
-      const result = await base(path, options);
-      if (path !== '/teacher/submissions/7') return result;
-      detailRequests++;
-      return { ...result, teacherGradePercentage: null, valuations };
+  it('muestra comprensión, nota sugerida y valoración cronológica de prompts', async () => {
+    const wrapper = mount(TeacherSubmissionsView, {
+      global: {
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
     });
-    const wrapper = mount(TeacherSubmissionsView, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } });
     await flushPromises();
-    await selectTab(wrapper, 'Criterios');
-    expect(wrapper.text()).toContain('70 puntos');
-    const cards = wrapper.findAll('.valuation-editor');
-    await cards[0].get('select').setValue('4');
-    await cards[0].get('button').trigger('click');
+    await wrapper.get('.submission-list button').trigger('click');
     await flushPromises();
-    await cards[1].get('select').setValue('1');
-    await cards[1].get('button').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('.evaluation-final-panel').text()).toContain('70%');
-    expect(detailRequests).toBe(1);
-    wrapper.unmount();
+
+    const text = wrapper.text();
+    expect(text).toContain('Comprensión del tema y propósito');
+    expect(text).toContain('82/100');
+    expect(text).toContain('Argumenta una solución usando evidencia verificable.');
+    expect(text).toContain('Contrasta dos casos en el producto final.');
+    expect(text).toContain('no constituye una calificación');
+    expect(text).toContain('Sugerencia porcentual de la IA');
+    expect(text).toContain('Sugerencia IA66.67%');
+    expect(text).toContain('Decisión docente confirmadaPendiente');
+    expect(text).toContain('no publica ni reemplaza la calificación');
+    expect(text).toContain('Valoración de prompts');
+    expect(text).toContain('66.67%');
+    expect(text).toContain('Pertinencia4/4');
+    expect(text).toContain('Verificación2/4');
+
+    const transcript = wrapper.findAll('.conversation-transcript li').map((item) => item.text());
+    expect(transcript).toEqual([
+      'EstudiantePrimer prompt para contrastar evidencia.',
+      'IAPrimera respuesta.',
+      'EstudianteSegundo prompt para refinar la conclusión.',
+      'IASegunda respuesta.',
+    ]);
+    const orderedPrompts = wrapper.findAll('.ordered-prompt-list li');
+    expect(orderedPrompts).toHaveLength(2);
+    expect(orderedPrompts[0].text()).toContain('Prompt 1 · Verificación');
+    expect(orderedPrompts[0].text()).toContain('Primer prompt para contrastar evidencia.');
+    expect(orderedPrompts[1].text()).toContain('Prompt 2 · Refinamiento');
   });
 
   it('actualiza la decisión porcentual después de confirmar el criterio docente', async () => {
@@ -487,9 +463,10 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
       },
     });
     await flushPromises();
+    await wrapper.get('.submission-list button').trigger('click');
+    await flushPromises();
 
-    await selectTab(wrapper, 'Criterios');
-    expect(wrapper.get('.evaluation-final-panel').text()).toContain('Pendiente');
+    expect(wrapper.text()).toContain('Decisión docente confirmadaPendiente');
     expect(wrapper.find('.valuation-grid').exists()).toBe(true);
     expect(wrapper.get('.valuation-editor button .ui-icon').element.tagName.toLowerCase()).toBe('svg');
     const confirmButton = wrapper.get('.valuation-editor button');
@@ -497,7 +474,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     await confirmButton.trigger('click');
     await flushPromises();
 
-    expect(wrapper.get('.evaluation-final-panel').text()).toContain('100%');
+    expect(wrapper.text()).toContain('Decisión docente confirmada100%');
     expect(detailRequests).toBe(1);
     expect(wrapper.get('.valuation-editor button').element).toBe(confirmButton.element);
     expect(wrapper.text()).toContain('Evidencia suficiente.');

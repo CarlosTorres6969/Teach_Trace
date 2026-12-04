@@ -49,7 +49,6 @@ export type AcademicClass = {
   code: string;
   period: string;
   studentCount: number;
-  competencies?: string[];
   students: Array<{ id: number; name: string; email: string }>;
 };
 
@@ -66,7 +65,6 @@ export type Activity = {
   learningOutcomes?: string[];
   submissionCount?: number;
   pendingEvaluationCount?: number;
-  archivedAt?: string | null;
   submissionStatus?: string;
   gradePercentage?: number | null;
   rubric?: Rubric | null;
@@ -80,7 +78,6 @@ export type Activity = {
 export type Criterion = {
   name: string;
   dimension: string;
-  maxPoints?: number;
   descriptors: { level1: string; level2: string; level3: string; level4: string };
 };
 

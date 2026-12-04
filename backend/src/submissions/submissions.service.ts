@@ -28,7 +28,6 @@ import { SubmitEvidenceDto } from './submit-evidence.dto';
 import { DocumentRepositoryService } from './document-repository.service';
 import { ensureSubmissionCanBeEdited } from './submission-edit-policy';
 import { explicitPublishedGrade } from './published-grade';
-import { rubricPercentage } from '../rubrics/weighted-rubric';
 import { MAX_SUBMISSION_FILE_SIZE, PrepareSubmissionUploadDto } from './prepare-submission-upload.dto';
 
 export type UploadedAcademicFile = {
@@ -420,10 +419,16 @@ export class SubmissionsService {
       aiPromptAssessment: submission.aiPromptAssessment,
       aiAnalyzedAt: submission.aiAnalyzedAt,
       aiSuggestedGradePercentage: submission.aiAnalyzedAt
-        ? rubricPercentage(activity.rubric?.criteria ?? [], valuations, 'ai')
+        ? this.percentageFromLevels(
+            valuations.map((valuation) => valuation.aiValue),
+            activity.rubric?.criteria.length ?? 0,
+          )
         : null,
       publishedGradePercentage: explicitPublishedGrade(submission),
-      teacherGradePercentage: explicitPublishedGrade(submission) ?? rubricPercentage(activity.rubric?.criteria ?? [], valuations, 'teacher'),
+      teacherGradePercentage: explicitPublishedGrade(submission) ?? this.percentageFromLevels(
+        valuations.map((valuation) => valuation.confirmed ? valuation.teacherValue : null),
+        activity.rubric?.criteria.length ?? 0,
+      ),
       valuations: valuations.map((valuation) => ({
         id: valuation.id,
         criterion: valuation.criterion,
@@ -433,7 +438,6 @@ export class SubmissionsService {
         teacherValue: valuation.teacherValue,
         teacherComment: valuation.teacherComment,
         confirmed: valuation.confirmed,
-        maxPoints: activity.rubric?.criteria.find((criterion) => criterion.name === valuation.criterion)?.maxPoints ?? null,
       })),
       logbook: logbook
         ? {

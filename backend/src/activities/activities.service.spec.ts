@@ -4,27 +4,6 @@ import { Rubric } from '../entities/rubric.entity';
 import { ActivitiesService } from './activities.service';
 
 describe('ActivitiesService', () => {
-  it('crea actividad, competencias y rúbrica de 100 puntos en una sola transacción', async () => {
-    const rubricRepository = { create: jest.fn((value) => value), save: jest.fn(async (value) => ({ id: 20, ...value })) };
-    const activityRepository = { create: jest.fn((value) => value), save: jest.fn(async (value) => ({ id: 30, ...value })) };
-    const manager = { getRepository: jest.fn((entity) => entity === Rubric ? rubricRepository : activityRepository) };
-    const activities = { manager: { transaction: jest.fn(async (work) => work(manager)) } };
-    const classService = { ownedClass: jest.fn().mockResolvedValue({ id: 5, competencies: ['Analiza evidencia', 'Valida la solución'] }), classDetails: jest.fn().mockReturnValue({ name: 'Clase' }) };
-    const service = new ActivitiesService(activities as never, {} as never, classService as never);
-    const result = await service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', learningOutcomes: ['Analiza evidencia'], rubric: { rows: [{ description: 'Argumentación', points: 70 }, { description: 'Pruebas', points: 30 }] } });
-    expect(result.learningOutcomes).toEqual(['Analiza evidencia']);
-    expect(result.rubric?.criteria.map((criterion) => criterion.maxPoints)).toEqual([70, 30]);
-    expect(result.rubric?.activity?.id).toBe(result.id);
-    expect(activities.manager.transaction).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([[], ['Competencia ajena']].map((learningOutcomes) => ({ learningOutcomes })))('rechaza competencias faltantes o de otra clase antes de crear registros', async ({ learningOutcomes }) => {
-    const activities = { manager: { transaction: jest.fn() } };
-    const classService = { ownedClass: jest.fn().mockResolvedValue({ id: 5, competencies: ['Competencia propia'] }) };
-    const service = new ActivitiesService(activities as never, {} as never, classService as never);
-    await expect(service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', learningOutcomes, rubric: { rows: [{ description: 'Criterio', points: 100 }] } })).rejects.toBeInstanceOf(BadRequestException);
-    expect(activities.manager.transaction).not.toHaveBeenCalled();
-  });
   it('cambia solo el nombre de una actividad propia, sin guardar ni modificar otros campos', async () => {
     const activities = {
       findOne: jest.fn().mockResolvedValue({ id: 8, title: 'Anterior', published: true }),
@@ -194,7 +173,7 @@ describe('ActivitiesService', () => {
     });
 
     expect(activities.findOne).toHaveBeenCalledWith({
-      where: { id: 8, teacher: { id: 2 }, archivedAt: expect.anything() },
+      where: { id: 8, teacher: { id: 2 } },
       relations: undefined,
     });
     expect(result.learningOutcomes).toEqual([
@@ -217,61 +196,44 @@ describe('ActivitiesService', () => {
     expect(activities.save).not.toHaveBeenCalled();
   });
 
-  it('archiva una actividad propia aunque tenga trabajo estudiantil', async () => {
-    const activity = { id: 8, title: 'Actividad con entregas', archivedAt: null };
-    const activities = {
-      findOne: jest.fn().mockResolvedValue(activity),
-      save: jest.fn(async (value) => value),
-    };
-    const service = new ActivitiesService(activities as never, {} as never, {} as never);
-
-    await expect(service.archive(2, 8)).resolves.toMatchObject({ id: 8, archived: true });
-    expect(activity.archivedAt).toBeInstanceOf(Date);
-    expect(activities.save).toHaveBeenCalledWith(activity);
-  });
-
-  it('restaura una actividad previamente archivada', async () => {
-    const activity = { id: 8, archivedAt: new Date('2026-11-01T00:00:00.000Z') };
-    const activities = {
-      findOne: jest.fn().mockResolvedValue(activity),
-      save: jest.fn(async (value) => value),
-    };
-    const service = new ActivitiesService(activities as never, {} as never, {} as never);
-
-    await expect(service.restore(2, 8)).resolves.toEqual({ id: 8, restored: true });
-    expect(activity.archivedAt).toBeNull();
-  });
-
-  it('elimina permanentemente una actividad archivada y sus documentos', async () => {
-    const activity = { id: 8, archivedAt: new Date('2026-11-01T00:00:00.000Z') };
-    const submissionRepository = {
-      find: jest.fn().mockResolvedValue([{ id: 3, fileStorageKey: 'azure:submissions/2/8/evidence.pdf' }]),
-    };
+  it('elimina una actividad propia sin trabajo estudiantil', async () => {
+    const activity = { id: 8, title: 'Actividad creada por error' };
     const notificationRepository = { delete: jest.fn().mockResolvedValue({ affected: 0 }) };
     const activityRepository = { delete: jest.fn().mockResolvedValue({ affected: 1 }) };
     const transactionManager = {
-      getRepository: jest.fn((entity: { name: string }) => {
-        if (entity.name === 'Notification') return notificationRepository;
-        return activityRepository;
-      }),
+      getRepository: jest.fn((entity: { name: string }) =>
+        entity.name === 'Notification' ? notificationRepository : activityRepository,
+      ),
     };
     const manager = {
-      getRepository: jest.fn((entity: { name: string }) =>
-        entity.name === 'Submission' ? submissionRepository : {},
-      ),
+      getRepository: jest.fn(() => ({ exist: jest.fn().mockResolvedValue(false) })),
       transaction: jest.fn(async (work) => work(transactionManager)),
     };
-    const documents = { delete: jest.fn().mockResolvedValue(undefined) };
-    const activities = { findOne: jest.fn().mockResolvedValue(activity), manager };
-    const service = new ActivitiesService(activities as never, {} as never, {} as never, documents as never);
+    const activities = {
+      findOne: jest.fn().mockResolvedValue(activity),
+      manager,
+    };
+    const service = new ActivitiesService(activities as never, {} as never, {} as never);
 
-    await expect(service.permanentlyRemove(2, 8)).resolves.toEqual({
-      id: 8,
-      deleted: true,
-      deletedFiles: 1,
-    });
-    expect(documents.delete).toHaveBeenCalledWith('azure:submissions/2/8/evidence.pdf');
+    await expect(service.remove(2, 8)).resolves.toEqual({ id: 8, deleted: true });
     expect(notificationRepository.delete).toHaveBeenCalledWith({ activityId: 8 });
     expect(activityRepository.delete).toHaveBeenCalledWith(8);
+  });
+
+  it('protege una actividad que ya contiene avances o entregas', async () => {
+    const transaction = jest.fn();
+    const activities = {
+      findOne: jest.fn().mockResolvedValue({ id: 8 }),
+      manager: {
+        getRepository: jest.fn((entity: { name: string }) => ({
+          exist: jest.fn().mockResolvedValue(entity.name === 'Logbook'),
+        })),
+        transaction,
+      },
+    };
+    const service = new ActivitiesService(activities as never, {} as never, {} as never);
+
+    await expect(service.remove(2, 8)).rejects.toBeInstanceOf(ConflictException);
+    expect(transaction).not.toHaveBeenCalled();
   });
 });

@@ -27,10 +27,6 @@ export class TeacherService {
     return this.classesService.create(teacher, input);
   }
 
-  updateClassCompetencies(teacherId: number, classId: number, competencies: string[]) {
-    return this.classesService.updateCompetencies(teacherId, classId, competencies);
-  }
-
   enrollStudent(teacherId: number, classId: number, email: string, name?: string) {
     return this.classesService.enrollStudent(teacherId, classId, email, name);
   }
@@ -48,23 +44,7 @@ export class TeacherService {
   }
 
   async listActivities(teacherId: number) {
-    const activities = await this.activitiesService.listForTeacher(teacherId, false);
-    const activityIds = activities.map((activity) => activity.id);
-    const [submissionCounts, pendingEvaluationCounts] = await Promise.all([
-      this.submissionsService.countByActivityIds(activityIds),
-      this.submissionsService.countPendingEvaluationByActivityIds(activityIds),
-    ]);
-    return activities.map((activity) =>
-      this.activityResponse(
-        activity,
-        submissionCounts.get(activity.id) ?? 0,
-        pendingEvaluationCounts.get(activity.id) ?? 0,
-      ),
-    );
-  }
-
-  async listArchivedActivities(teacherId: number) {
-    const activities = await this.activitiesService.listForTeacher(teacherId, true);
+    const activities = await this.activitiesService.listForTeacher(teacherId);
     const activityIds = activities.map((activity) => activity.id);
     const [submissionCounts, pendingEvaluationCounts] = await Promise.all([
       this.submissionsService.countByActivityIds(activityIds),
@@ -118,16 +98,8 @@ export class TeacherService {
     return this.activityResponse(await this.activitiesService.publish(teacherId, activityId));
   }
 
-  archiveActivity(teacherId: number, activityId: number) {
-    return this.activitiesService.archive(teacherId, activityId);
-  }
-
-  restoreActivity(teacherId: number, activityId: number) {
-    return this.activitiesService.restore(teacherId, activityId);
-  }
-
-  permanentlyDeleteActivity(teacherId: number, activityId: number) {
-    return this.activitiesService.permanentlyRemove(teacherId, activityId);
+  deleteActivity(teacherId: number, activityId: number) {
+    return this.activitiesService.remove(teacherId, activityId);
   }
 
   async listSubmissions(teacherId: number, activityId: number) {
@@ -161,7 +133,6 @@ export class TeacherService {
       agentInstructions: activity.agentInstructions,
       manualEvaluationRequired: activity.manualEvaluationRequired,
       published: activity.published,
-      archivedAt: activity.archivedAt ?? null,
       learningOutcomes: activity.learningOutcomes,
       submissionCount,
       pendingEvaluationCount,

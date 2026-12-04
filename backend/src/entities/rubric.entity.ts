@@ -5,7 +5,6 @@ import { User } from './user.entity';
 export type RubricCriterion = {
   name: string;
   dimension: string;
-  maxPoints?: number;
   descriptors: { level1: string; level2: string; level3: string; level4: string };
 };
 

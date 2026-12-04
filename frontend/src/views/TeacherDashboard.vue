@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LoaderCircleIcon, Trash2Icon } from '@lucide/vue';
+import { LightbulbIcon, LoaderCircleIcon, PlusIcon, Trash2Icon } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import readXlsxFile from 'read-excel-file';
 import { useRoute } from 'vue-router';
@@ -7,38 +7,27 @@ import { api, apiBlob } from '../api';
 import { prepareTeacherContextFile } from '../teacher-context-upload';
 import { auth } from '../auth';
 import PageLoader from '../components/PageLoader.vue';
-import ActivityRubricEditor, { type ActivityRubricRow } from '../components/ActivityRubricEditor.vue';
 import {
   extractEnrollmentStudents,
   MAX_ENROLLMENT_FILE_SIZE,
 } from '../excel-enrollments';
-import type { AcademicClass, Activity, Rubric } from '../types';
+import type { AcademicClass, Activity, Criterion, Rubric } from '../types';
 
 const classes = ref<AcademicClass[]>([]);
 const activities = ref<Activity[]>([]);
-const archivedActivities = ref<Activity[]>([]);
 const rubrics = ref<Rubric[]>([]);
 const loading = ref(true);
 const error = ref('');
 const message = ref('');
-type TeacherSection = 'classes' | 'archive';
+type TeacherSection = 'classes' | 'rubrics';
 const route = useRoute();
 
 function sectionFromQuery(value: unknown): TeacherSection {
-  return value === 'archive' ? value : 'classes';
+  return value === 'rubrics' ? value : 'classes';
 }
 
 const section = ref<TeacherSection>(sectionFromQuery(route.query.section));
 const classForm = reactive({ name: '', section: '', code: '', period: '' });
-const classCompetenciesText = ref('');
-const competenciesDraft = ref('');
-const savingCompetencies = ref(false);
-const creatingActivity = ref(false);
-const activityRubricRows = ref<ActivityRubricRow[]>([{ description: '', points: 100 }]);
-const selectedCompetencies = ref<string[]>([]);
-const activityClass = computed(() => classes.value.find((item) => item.id === activityForm.classId));
-const activityCompetencies = computed(() => activityClass.value?.competencies ?? []);
-const rubricValid = computed(() => activityRubricRows.value.length > 0 && activityRubricRows.value.every((row) => row.description.trim() && typeof row.points === 'number' && Number.isFinite(row.points) && row.points > 0 && row.points <= 100 && Math.abs(row.points * 100 - Math.round(row.points * 100)) < 0.000001) && activityRubricRows.value.reduce((sum, row) => sum + Math.round(Number(row.points) * 100), 0) === 10000 && new Set(activityRubricRows.value.map((row) => row.description.trim().toLowerCase())).size === activityRubricRows.value.length);
 const enrollmentEmails = reactive<Record<number, string>>({});
 const enrollmentNames = reactive<Record<number, string>>({});
 const activityForm = reactive({
@@ -51,6 +40,8 @@ const activityForm = reactive({
 });
 const outcomes = reactive<Record<number, string>>({});
 const selectedRubrics = reactive<Record<number, number | undefined>>({});
+const rubricName = ref('');
+const criteria = ref<Criterion[]>(emptyRubric());
 const MAX_LEARNING_OUTCOMES = 20;
 const MAX_LEARNING_OUTCOME_LENGTH = 500;
 const MAX_LEARNING_OUTCOMES_TEXT_LENGTH =
@@ -61,8 +52,7 @@ type TeacherModal =
   | 'create-activity'
   | 'activity-detail'
   | 'remove-student'
-  | 'archive-activity'
-  | 'permanently-delete-activity'
+  | 'delete-activity'
   | null;
 type EnrollmentMode = 'excel' | 'individual';
 type BulkEnrollmentResult = {
@@ -106,8 +96,8 @@ const selectedStudent = computed(
 const selectedActivity = computed(
   () => activities.value.find((activity) => activity.id === selectedActivityId.value) ?? null,
 );
-const selectedArchivedActivity = computed(
-  () => archivedActivities.value.find((activity) => activity.id === selectedActivityId.value) ?? null,
+const availableRubrics = computed(() =>
+  rubrics.value.filter((rubric) => rubric.activityId == null),
 );
 const selectedClassActivities = computed(() =>
   selectedClassId.value == null
@@ -120,14 +110,81 @@ const selectedClassActivities = computed(() =>
         ),
 );
 
+// Índice de los niveles para iterar en el template
+const LEVELS = [1, 2, 3, 4] as const;
+const DESCRIPTOR_MAX = 1000;
+const MIN_RUBRIC_CRITERIA = 1;
+const MAX_RUBRIC_CRITERIA = 20;
+const LEVEL_PLACEHOLDERS: Record<(typeof LEVELS)[number], string> = {
+  1: 'Ej. No presenta evidencia suficiente del criterio.',
+  2: 'Ej. Presenta evidencia parcial y requiere mejoras importantes.',
+  3: 'Ej. Cumple el criterio de forma clara, con detalles por mejorar.',
+  4: 'Ej. Cumple el criterio de forma completa, clara y fundamentada.',
+};
+
+function duplicateTextErrors(
+  field: 'name' | 'dimension',
+  label: 'criterio' | 'dimensión',
+): Record<number, string> {
+  const article = label === 'dimensión' ? 'La' : 'El';
+  const seen = new Map<string, number>();
+  const errors: Record<number, string> = {};
+  criteria.value.forEach((criterion, index) => {
+    const value = criterion[field].trim();
+    const key = value.toLowerCase();
+    if (!key) return;
+    if (seen.has(key)) {
+      const firstIndex = seen.get(key)!;
+      errors[index] = `${article} ${label} "${value}" ya está usado en el criterio ${firstIndex + 1}.`;
+      errors[firstIndex] ??= `${article} ${label} "${value}" está duplicado.`;
+    } else {
+      seen.set(key, index);
+    }
+  });
+  return errors;
+}
+
+// Detecta dimensiones duplicadas y devuelve un mapa índice → error
+const duplicateDimensionErrors = computed<Record<number, string>>(() =>
+  duplicateTextErrors('dimension', 'dimensión'),
+);
+const duplicateNameErrors = computed<Record<number, string>>(() =>
+  duplicateTextErrors('name', 'criterio'),
+);
+
+const hasDuplicateDimensions = computed(() => Object.keys(duplicateDimensionErrors.value).length > 0);
+const hasDuplicateNames = computed(() => Object.keys(duplicateNameErrors.value).length > 0);
+const hasRubricDuplicates = computed(() => hasDuplicateDimensions.value || hasDuplicateNames.value);
+
+function emptyCriterion(): Criterion {
+  return { name: '', dimension: '', descriptors: { level1: '', level2: '', level3: '', level4: '' } };
+}
+
+function emptyRubric(): Criterion[] {
+  return [emptyCriterion()];
+}
+
+function addCriterion() {
+  if (criteria.value.length >= MAX_RUBRIC_CRITERIA) {
+    error.value = `Una rúbrica puede tener hasta ${MAX_RUBRIC_CRITERIA} criterios.`;
+    return;
+  }
+  error.value = '';
+  criteria.value.push(emptyCriterion());
+}
+
+function removeCriterion(index: number) {
+  if (criteria.value.length <= MIN_RUBRIC_CRITERIA) return;
+  criteria.value.splice(index, 1);
+  error.value = '';
+}
 
 async function load() {
   try {
-    [classes.value, activities.value, rubrics.value, archivedActivities.value] = await Promise.all([
+    [classes.value, activities.value, rubrics.value] = await Promise.all([
       api<AcademicClass[]>('/teacher/classes'),
       api<Activity[]>('/teacher/activities'),
       api<Rubric[]>('/teacher/rubrics'),
-      api<Activity[]>('/teacher/activities/archived'),
     ]);
     activities.value.forEach((activity) => {
       outcomes[activity.id] = (activity.learningOutcomes ?? []).join('\n');
@@ -142,10 +199,8 @@ async function load() {
 
 async function createClass() {
   const created = await act('Clase creada', async () => {
-    const competencies = parseCompetencies(classCompetenciesText.value);
-    await api('/teacher/classes', { method: 'POST', body: JSON.stringify({ ...classForm, competencies }) });
+    await api('/teacher/classes', { method: 'POST', body: JSON.stringify(classForm) });
     Object.assign(classForm, { name: '', section: '', code: '', period: '' });
-    classCompetenciesText.value = '';
     await load();
   });
   if (created) closeModal();
@@ -244,16 +299,9 @@ function formatFileSize(bytes: number) {
 }
 
 async function createActivity() {
-  if (creatingActivity.value) return;
-  if (!rubricValid.value || !selectedCompetencies.value.length) {
-    error.value = 'Selecciona al menos una competencia y completa una rúbrica sin descripciones repetidas que sume exactamente 100 puntos.';
-    return;
-  }
-  creatingActivity.value = true;
   const classId = activityForm.classId;
   const created = await act('Actividad creada como borrador', async () => {
-    const { rubricId: _legacyRubricId, ...basicFields } = activityForm;
-    await api('/teacher/activities', { method: 'POST', body: JSON.stringify({ ...basicFields, learningOutcomes: selectedCompetencies.value, rubric: { rows: activityRubricRows.value } }) });
+    await api('/teacher/activities', { method: 'POST', body: JSON.stringify(activityForm) });
     Object.assign(activityForm, {
       title: '',
       classId: 0,
@@ -264,31 +312,10 @@ async function createActivity() {
     });
     await load();
   });
-  creatingActivity.value = false;
   if (created) {
     selectedClassId.value = classId;
-    competenciesDraft.value = (selectedClass.value?.competencies ?? []).join('\n');
     activeModal.value = 'class-detail';
   }
-}
-
-function parseCompetencies(text: string) {
-  const values = text.split('\n').map((item) => item.trim()).filter(Boolean);
-  if (values.length > 20 || values.some((item) => item.length > 500) || new Set(values.map((item) => item.toLowerCase())).size !== values.length) {
-    throw new Error('Agrega hasta 20 competencias diferentes, con hasta 500 caracteres cada una.');
-  }
-  return values;
-}
-
-async function saveClassCompetencies() {
-  if (!selectedClass.value || savingCompetencies.value) return;
-  savingCompetencies.value = true;
-  await act('Competencias de la clase guardadas', async () => {
-    const competencies = parseCompetencies(competenciesDraft.value);
-    await api(`/teacher/classes/${selectedClass.value!.id}/competencies`, { method: 'PUT', body: JSON.stringify({ competencies }) });
-    await load();
-  });
-  savingCompetencies.value = false;
 }
 
 async function saveTitle() {
@@ -477,7 +504,7 @@ async function publishActivity(activityId: number) {
 function requestActivityDeletion(activityId: number) {
   clearFeedback();
   selectedActivityId.value = activityId;
-  activeModal.value = 'archive-activity';
+  activeModal.value = 'delete-activity';
 }
 
 function cancelActivityDeletion() {
@@ -492,56 +519,11 @@ async function deleteActivity() {
   deletingActivity.value = true;
   try {
     await api(`/teacher/activities/${activity.id}`, { method: 'DELETE' });
-    const archivedTitle = activity.title;
+    const deletedTitle = activity.title;
     activeModal.value = selectedClass.value ? 'class-detail' : null;
     selectedActivityId.value = null;
     await load();
-    message.value = `Actividad "${archivedTitle}" archivada. Puedes restaurarla o eliminarla definitivamente desde Archivo.`;
-  } catch (cause) {
-    showError(cause);
-  } finally {
-    deletingActivity.value = false;
-  }
-}
-
-async function restoreActivity(activityId: number) {
-  if (deletingActivity.value) return;
-  deletingActivity.value = true;
-  clearFeedback();
-  try {
-    await api(`/teacher/activities/${activityId}/restore`, { method: 'PUT' });
-    await load();
-    message.value = 'Actividad restaurada a su clase.';
-  } catch (cause) {
-    showError(cause);
-  } finally {
-    deletingActivity.value = false;
-  }
-}
-
-function requestPermanentActivityDeletion(activityId: number) {
-  clearFeedback();
-  selectedActivityId.value = activityId;
-  activeModal.value = 'permanently-delete-activity';
-}
-
-function cancelPermanentActivityDeletion() {
-  clearFeedback();
-  activeModal.value = null;
-  selectedActivityId.value = null;
-}
-
-async function permanentlyDeleteActivity() {
-  const activity = selectedArchivedActivity.value;
-  if (!activity || deletingActivity.value) return;
-  deletingActivity.value = true;
-  clearFeedback();
-  try {
-    await api(`/teacher/activities/${activity.id}/permanent`, { method: 'DELETE' });
-    const deletedTitle = activity.title;
-    cancelPermanentActivityDeletion();
-    await load();
-    message.value = `Actividad "${deletedTitle}" y sus evidencias eliminadas definitivamente.`;
+    message.value = `Actividad "${deletedTitle}" eliminada`;
   } catch (cause) {
     showError(cause);
   } finally {
@@ -583,6 +565,21 @@ async function removeStudent() {
   }
 }
 
+async function createRubric() {
+  // Validación de duplicados en cliente antes de enviar
+  if (hasRubricDuplicates.value) {
+    error.value = 'Cada criterio debe tener un nombre y una dimensión únicos.';
+    return;
+  }
+  await act('Rúbrica creada', async () => {
+    await api('/teacher/rubrics', {
+      method: 'POST', body: JSON.stringify({ name: rubricName.value, criteria: criteria.value }),
+    });
+    rubricName.value = '';
+    criteria.value = emptyRubric();
+    await load();
+  });
+}
 
 async function act(success: string, action: () => Promise<unknown>): Promise<boolean> {
   error.value = ''; message.value = '';
@@ -613,7 +610,6 @@ function openClassDetail(classId: number) {
   clearFeedback();
   resetEnrollmentImport();
   selectedClassId.value = classId;
-  competenciesDraft.value = (selectedClass.value?.competencies ?? []).join('\n');
   activeModal.value = 'class-detail';
 }
 
@@ -622,11 +618,13 @@ function openCreateActivity(classId: number) {
   selectedClassId.value = classId;
   activityForm.classId = classId;
   activityForm.rubricId = 0;
-  activityRubricRows.value = [{ description: '', points: 100 }];
-  selectedCompetencies.value = [];
   activeModal.value = 'create-activity';
 }
 
+function openRubrics() {
+  closeModal();
+  section.value = 'rubrics';
+}
 
 function openActivityDetail(activityId: number) {
   clearFeedback();
@@ -643,14 +641,11 @@ function openActivityDetail(activityId: number) {
 }
 
 function returnToClassDashboard() {
-  if (creatingActivity.value) return;
   clearFeedback();
-  competenciesDraft.value = (selectedClass.value?.competencies ?? []).join('\n');
   activeModal.value = selectedClass.value ? 'class-detail' : null;
 }
 
 function closeModal() {
-  if (creatingActivity.value || savingCompetencies.value) return;
   selectedStudentId.value = null;
   activeModal.value = null;
 }
@@ -695,9 +690,7 @@ onBeforeUnmount(() => {
     </section>
     <nav class="tabs teacher-tabs">
       <button :class="{ active: section === 'classes' }" @click="section = 'classes'">Clases y matrícula</button>
-      <button :class="{ active: section === 'archive' }" @click="section = 'archive'">
-        Archivo de actividades <span v-if="archivedActivities.length">({{ archivedActivities.length }})</span>
-      </button>
+      <button :class="{ active: section === 'rubrics' }" @click="section = 'rubrics'">Rúbricas</button>
     </nav>
     <p v-if="message" class="alert success">{{ message }}</p>
     <p v-if="error" class="alert error">{{ error }}</p>
@@ -751,42 +744,130 @@ onBeforeUnmount(() => {
       </section>
     </template>
 
-
     <template v-else>
-      <section class="section-block panel archived-activities-section">
-        <div class="management-toolbar">
+      <form class="panel form-stack rubric-builder" @submit.prevent="createRubric">
+        <div>
+          <h2>Nueva rúbrica</h2>
+          <p class="muted">
+            Agrega únicamente los criterios que necesitas. Cada criterio debe tener una dimensión
+            y cuatro descriptores diferentes, desde el desempeño inicial hasta el avanzado.
+          </p>
+        </div>
+        <details class="rubric-example">
+          <summary><LightbulbIcon class="ui-icon" aria-hidden="true" /> Ver un ejemplo</summary>
           <div>
-            <span class="eyebrow">Papelera del docente</span>
-            <div class="section-title"><h2>Actividades archivadas</h2><span>{{ archivedActivities.length }}</span></div>
-            <p class="muted">Las actividades archivadas dejan de aparecer en la clase y no se muestran a los estudiantes. Sus entregas y evaluaciones se conservan hasta que decidas eliminarlas definitivamente.</p>
+            <strong>Dimensión:</strong> Argumentación
+            <span><strong>Criterio:</strong> Sustenta sus ideas con evidencia pertinente.</span>
+            <span><strong>Nivel 1:</strong> Presenta afirmaciones sin evidencia.</span>
+            <span><strong>Nivel 4:</strong> Integra evidencia confiable y explica cómo respalda sus ideas.</span>
           </div>
+        </details>
+        <label>
+          Nombre de la rúbrica
+          <input
+            v-model.trim="rubricName"
+            required
+            maxlength="160"
+            placeholder="Ej. Rúbrica para ensayo argumentativo"
+          />
+        </label>
+        <div class="rubric-builder-heading">
+          <div>
+            <h3>Criterios de evaluación</h3>
+            <p class="muted">Completa el primero y agrega más cuando los necesites.</p>
+          </div>
+          <span>{{ criteria.length }} de {{ MAX_RUBRIC_CRITERIA }}</span>
         </div>
-        <div v-if="archivedActivities.length" class="archived-activity-grid">
-          <article v-for="activity in archivedActivities" :key="activity.id" class="panel archived-activity-card">
-            <div class="catalog-card-header">
-              <span class="catalog-code">{{ activity.academicClass?.code ?? activity.subject }}</span>
-              <span class="status">Archivada</span>
-            </div>
-            <h3>{{ activity.title }}</h3>
-            <p class="muted">{{ activity.academicClass?.name ?? 'Clase' }} · Entrega: {{ activity.dueDate }}</p>
-            <div class="catalog-badges">
-              <span>{{ activity.submissionCount ?? 0 }} {{ (activity.submissionCount ?? 0) === 1 ? 'entrega conservada' : 'entregas conservadas' }}</span>
-              <span v-if="activity.archivedAt">Archivada {{ new Date(activity.archivedAt).toLocaleDateString() }}</span>
-            </div>
-            <div class="catalog-actions">
-              <button class="button secondary" type="button" :disabled="deletingActivity" @click="restoreActivity(activity.id)">
-                Restaurar actividad
-              </button>
-              <button class="button danger" type="button" :disabled="deletingActivity" @click="requestPermanentActivityDeletion(activity.id)">
-                Eliminar definitivamente
-              </button>
-            </div>
-          </article>
+        <fieldset
+          v-for="(criterion, index) in criteria"
+          :key="index"
+          class="criterion-box"
+          :class="{ 'criterion-box--error': duplicateDimensionErrors[index] || duplicateNameErrors[index] }"
+        >
+          <legend class="criterion-legend">
+            <span>Criterio {{ index + 1 }}</span>
+            <button
+              v-if="criteria.length > MIN_RUBRIC_CRITERIA"
+              class="criterion-remove"
+              type="button"
+              :aria-label="`Eliminar criterio ${index + 1}`"
+              :title="`Eliminar criterio ${index + 1}`"
+              @click="removeCriterion(index)"
+            >
+              <Trash2Icon class="ui-icon" aria-hidden="true" />
+              Eliminar
+            </button>
+          </legend>
+          <div class="form-grid">
+            <label>
+              Criterio que se evaluará
+              <input
+                v-model.trim="criterion.name"
+                required
+                maxlength="120"
+                placeholder="Ej. Sustenta sus ideas con evidencia pertinente"
+                :aria-invalid="!!duplicateNameErrors[index]"
+              />
+              <span class="char-hint muted">{{ criterion.name.length }}/120</span>
+              <span v-if="duplicateNameErrors[index]" class="field-error" role="alert">
+                {{ duplicateNameErrors[index] }}
+              </span>
+            </label>
+            <label>
+              Dimensión
+              <input
+                v-model.trim="criterion.dimension"
+                required
+                maxlength="120"
+                placeholder="Ej. Argumentación"
+                :aria-invalid="!!duplicateDimensionErrors[index]"
+              />
+              <span class="char-hint muted">{{ criterion.dimension.length }}/120</span>
+              <span v-if="duplicateDimensionErrors[index]" class="field-error" role="alert">
+                {{ duplicateDimensionErrors[index] }}
+              </span>
+            </label>
+            <label v-for="level in LEVELS" :key="level">
+              Nivel {{ level }}
+              <textarea
+                v-model.trim="criterion.descriptors[`level${level}` as keyof typeof criterion.descriptors]"
+                rows="2"
+                required
+                :maxlength="DESCRIPTOR_MAX"
+                :placeholder="LEVEL_PLACEHOLDERS[level]"
+              />
+              <span class="char-hint muted">
+                {{ criterion.descriptors[`level${level}` as keyof typeof criterion.descriptors].length }}/{{ DESCRIPTOR_MAX }}
+              </span>
+            </label>
+          </div>
+        </fieldset>
+        <div class="rubric-builder-actions">
+          <button
+            class="button secondary"
+            type="button"
+            :disabled="criteria.length >= MAX_RUBRIC_CRITERIA"
+            @click="addCriterion"
+          >
+            <PlusIcon class="ui-icon" aria-hidden="true" />
+            Agregar otro criterio
+          </button>
+          <small class="muted">Puedes agregar hasta {{ MAX_RUBRIC_CRITERIA }} criterios.</small>
         </div>
-        <div v-else class="empty-inline">
-          <h3>El archivo está vacío</h3>
-          <p>Cuando archives una actividad, aparecerá aquí y podrás restaurarla o eliminarla permanentemente.</p>
-        </div>
+        <p v-if="hasRubricDuplicates" class="alert error" role="alert">
+          Revisa los criterios marcados: los nombres y las dimensiones no pueden repetirse.
+        </p>
+        <button class="button primary rubric-submit" :disabled="hasRubricDuplicates">Crear rúbrica</button>
+      </form>
+      <section class="section-block">
+        <div class="section-title"><h2>Rúbricas disponibles</h2><span>{{ rubrics.length }}</span></div>
+        <article v-for="rubric in rubrics" :key="rubric.id" class="panel">
+          <h3>{{ rubric.name }}</h3><p class="muted">{{ rubric.criteria.length }} criterio(s)</p>
+          <details v-for="(criterion, index) in rubric.criteria" :key="index">
+            <summary>{{ criterion.name }} — {{ criterion.dimension }}</summary>
+            <ol><li v-for="level in 4" :key="level">Nivel {{ level }}: {{ criterion.descriptors[`level${level}` as keyof typeof criterion.descriptors] }}</li></ol>
+          </details>
+        </article>
       </section>
     </template>
 
@@ -814,10 +895,6 @@ onBeforeUnmount(() => {
           <label>Periodo académico
             <input v-model.trim="classForm.period" required maxlength="40" placeholder="Ej. III PAC 2026" />
           </label>
-          <label class="span-2">Competencias de la clase — una por línea
-            <textarea v-model="classCompetenciesText" rows="4" maxlength="10019" placeholder="Ej. Diseña soluciones justificando sus decisiones.&#10;Verifica el funcionamiento mediante pruebas." />
-            <small class="muted">Hasta 20 competencias de 500 caracteres. Podrás añadirlas o actualizarlas desde la clase.</small>
-          </label>
           <div class="modal-actions span-2">
             <button class="button secondary" type="button" @click="closeModal">Cancelar</button>
             <button class="button primary">Crear clase</button>
@@ -843,13 +920,6 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="error" class="alert error" role="alert">{{ error }}</p>
           <p v-if="message" class="alert success" role="status">{{ message }}</p>
-
-          <form class="modal-section class-competencies-form" :aria-busy="savingCompetencies" @submit.prevent="saveClassCompetencies">
-            <div><h3>Competencias de la clase</h3><p class="muted">Define aquí qué podrán demostrar los estudiantes y selecciona las competencias al crear cada actividad.</p></div>
-            <label>Competencias — una por línea<textarea v-model="competenciesDraft" rows="4" maxlength="10019" :disabled="savingCompetencies" placeholder="Ej. Argumenta sus decisiones con evidencia verificable." /></label>
-            <small class="muted">Hasta 20 competencias de 500 caracteres. Las actividades existentes conservan las competencias con las que fueron creadas.</small>
-            <button class="button secondary" :disabled="savingCompetencies"><LoaderCircleIcon v-if="savingCompetencies" class="ui-icon icon-spin" aria-hidden="true" />{{ savingCompetencies ? 'Guardando…' : 'Guardar competencias' }}</button>
-          </form>
 
           <section class="modal-section class-activities-dashboard">
             <div class="class-activities-heading">
@@ -1123,27 +1193,27 @@ onBeforeUnmount(() => {
           </div>
           <button class="modal-close" type="button" aria-label="Volver a la clase" @click="returnToClassDashboard">×</button>
         </header>
-        <form class="modal-body form-grid" :aria-busy="creatingActivity" @submit.prevent="createActivity">
+        <form class="modal-body form-grid" @submit.prevent="createActivity">
           <p class="muted span-2">
             Define la actividad para
-            <strong>{{ activityClass?.name }}</strong>, sección {{ activityClass?.section }}.
+            <strong>{{ selectedClass?.name }}</strong>, sección {{ selectedClass?.section }}.
           </p>
           <p v-if="error" class="alert error span-2">{{ error }}</p>
           <label>Título<input v-model="activityForm.title" required maxlength="160" autofocus /></label>
           <label>Fecha de entrega<input v-model="activityForm.dueDate" type="date" required /></label>
           <label>Tipo<input v-model="activityForm.activityType" placeholder="Ensayo, proyecto…" required maxlength="80" /></label>
-          <label>Clase
-            <select v-model.number="activityForm.classId" required :disabled="creatingActivity" @change="selectedCompetencies = []">
-              <option v-for="academicClass in classes" :key="academicClass.id" :value="academicClass.id">{{ academicClass.name }} · Sección {{ academicClass.section }}</option>
+          <label>Rúbrica de evaluación
+            <select v-model.number="activityForm.rubricId" required>
+              <option :value="0" disabled>Selecciona una rúbrica disponible</option>
+              <option v-for="rubric in availableRubrics" :key="rubric.id" :value="rubric.id">
+                {{ rubric.name }}
+              </option>
             </select>
           </label>
-          <fieldset class="span-2 activity-competency-picker" :disabled="creatingActivity">
-            <legend>Competencias a evaluar</legend>
-            <label v-for="competency in activityCompetencies" :key="competency" class="competency-option"><input v-model="selectedCompetencies" type="checkbox" :value="competency" /><span>{{ competency }}</span></label>
-            <p v-if="!activityCompetencies.length" class="alert warning">La clase todavía no tiene competencias. Agrégalas desde «Gestionar clase» antes de crear la actividad.</p>
-            <small v-else class="muted">Selecciona al menos una competencia de esta clase.</small>
-          </fieldset>
-          <ActivityRubricEditor v-model="activityRubricRows" class="span-2" :disabled="creatingActivity" />
+          <div v-if="!availableRubrics.length" class="alert warning span-2 create-activity-rubric-warning">
+            <span>Necesitas una rúbrica libre antes de crear la actividad.</span>
+            <button class="button secondary" type="button" @click="openRubrics">Crear una rúbrica</button>
+          </div>
           <label class="span-2">Instrucciones personalizadas para el agente
             <textarea
               v-model="activityForm.agentInstructions"
@@ -1156,10 +1226,9 @@ onBeforeUnmount(() => {
             </small>
           </label>
           <div class="modal-actions span-2">
-            <button class="button secondary" type="button" :disabled="creatingActivity" @click="returnToClassDashboard">Cancelar</button>
-            <button class="button primary" :disabled="creatingActivity || !rubricValid || !selectedCompetencies.length">
-              <LoaderCircleIcon v-if="creatingActivity" class="ui-icon icon-spin" aria-hidden="true" />
-              {{ creatingActivity ? 'Creando actividad…' : 'Crear actividad' }}
+            <button class="button secondary" type="button" @click="returnToClassDashboard">Cancelar</button>
+            <button class="button primary" :disabled="!availableRubrics.length || !activityForm.rubricId">
+              Crear actividad
             </button>
           </div>
         </form>
@@ -1269,15 +1338,9 @@ onBeforeUnmount(() => {
           <section class="modal-section">
             <div>
               <h3>Rúbrica de evaluación</h3>
-              <p class="muted">Criterios y valoración definidos para esta actividad.</p>
+              <p class="muted">Selecciona la rúbrica cuyos criterios se utilizarán para evaluar las entregas.</p>
             </div>
-            <div v-if="selectedActivity.rubric?.criteria.some((criterion) => criterion.maxPoints != null)" class="rubric-table-scroll">
-              <table class="activity-rubric-table"><thead><tr><th scope="col">Descripción</th><th scope="col">Valoración</th></tr></thead>
-                <tbody><tr v-for="criterion in selectedActivity.rubric.criteria" :key="criterion.name"><td>{{ criterion.name }}</td><td>{{ criterion.maxPoints }} puntos</td></tr></tbody>
-                <tfoot><tr><th scope="row">Total</th><td>100 puntos</td></tr></tfoot>
-              </table>
-            </div>
-            <div v-else class="association-row">
+            <div class="association-row">
               <label>Rúbrica asociada
                 <select v-model="selectedRubrics[selectedActivity.id]">
                   <option :value="undefined">Selecciona una rúbrica</option>
@@ -1308,7 +1371,7 @@ onBeforeUnmount(() => {
               type="button"
               @click="requestActivityDeletion(selectedActivity.id)"
             >
-              Archivar actividad
+              Eliminar actividad
             </button>
             <button
               v-if="!selectedActivity.published"
@@ -1329,7 +1392,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="activeModal === 'archive-activity' && selectedActivity"
+      v-if="activeModal === 'delete-activity' && selectedActivity"
       class="modal-backdrop"
       @click.self="cancelActivityDeletion"
     >
@@ -1337,30 +1400,30 @@ onBeforeUnmount(() => {
         class="modal-dialog confirmation-dialog"
         role="alertdialog"
         aria-modal="true"
-        aria-labelledby="archive-activity-title"
-        aria-describedby="archive-activity-description"
+        aria-labelledby="delete-activity-title"
+        aria-describedby="delete-activity-description"
       >
         <header class="modal-header">
           <div>
-            <span class="eyebrow">La puedes restaurar después</span>
-            <h2 id="archive-activity-title">Archivar actividad</h2>
+            <span class="eyebrow">Acción irreversible</span>
+            <h2 id="delete-activity-title">Eliminar actividad</h2>
           </div>
           <button
             class="modal-close"
             type="button"
-            aria-label="Cancelar archivado"
+            aria-label="Cancelar eliminación"
             :disabled="deletingActivity"
             @click="cancelActivityDeletion"
           >×</button>
         </header>
         <div class="modal-body">
-          <p id="archive-activity-description">
-            ¿Deseas archivar <strong>“{{ selectedActivity.title }}”</strong> de
+          <p id="delete-activity-description">
+            ¿Deseas eliminar <strong>“{{ selectedActivity.title }}”</strong> de
             <strong>{{ selectedActivity.academicClass?.name }}</strong>?
           </p>
           <p class="alert warning">
-            La actividad dejará de aparecer en la clase y para estudiantes. Se conservarán las entregas,
-            calificaciones, bitácoras y archivos en el Archivo hasta que decidas eliminarlos definitivamente.
+            Solo se puede eliminar si ningún estudiante ha registrado avances o entregas.
+            La rúbrica asociada no se eliminará y podrá reutilizarse.
           </p>
           <p v-if="error" class="alert error" role="alert">{{ error }}</p>
           <div class="modal-actions">
@@ -1376,37 +1439,7 @@ onBeforeUnmount(() => {
               :disabled="deletingActivity"
               @click="deleteActivity"
             >
-              {{ deletingActivity ? 'Archivando…' : 'Sí, archivar actividad' }}
-            </button>
-          </div>
-        </div>
-      </section>
-    </div>
-
-    <div
-      v-if="activeModal === 'permanently-delete-activity' && selectedArchivedActivity"
-      class="modal-backdrop"
-      @click.self="cancelPermanentActivityDeletion"
-    >
-      <section class="modal-dialog confirmation-dialog" role="alertdialog" aria-modal="true" aria-labelledby="permanent-delete-title" aria-describedby="permanent-delete-description">
-        <header class="modal-header">
-          <div>
-            <span class="eyebrow">Acción irreversible</span>
-            <h2 id="permanent-delete-title">Eliminar definitivamente</h2>
-          </div>
-          <button class="modal-close" type="button" aria-label="Cancelar eliminación definitiva" :disabled="deletingActivity" @click="cancelPermanentActivityDeletion">×</button>
-        </header>
-        <div class="modal-body">
-          <p id="permanent-delete-description">
-            Se eliminará permanentemente <strong>“{{ selectedArchivedActivity.title }}”</strong>,
-            junto con sus entregas, notas, bitácoras, conversaciones y archivos.
-          </p>
-          <p class="alert error">Esta acción no se puede deshacer. La rúbrica se conservará y quedará libre para reutilizarla.</p>
-          <p v-if="error" class="alert error" role="alert">{{ error }}</p>
-          <div class="modal-actions">
-            <button class="button secondary" type="button" :disabled="deletingActivity" @click="cancelPermanentActivityDeletion">Cancelar</button>
-            <button class="button danger" type="button" :disabled="deletingActivity" @click="permanentlyDeleteActivity">
-              {{ deletingActivity ? 'Eliminando…' : 'Eliminar permanentemente' }}
+              {{ deletingActivity ? 'Eliminando…' : 'Sí, eliminar actividad' }}
             </button>
           </div>
         </div>
