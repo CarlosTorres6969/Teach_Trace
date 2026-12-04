@@ -25,6 +25,7 @@ const classes = [
     section: '1200',
     period: '2026-III',
     studentCount: 12,
+    competencies: ['Argumenta sus decisiones', 'Verifica mediante pruebas'],
     students: [],
   },
   {
@@ -34,11 +35,13 @@ const classes = [
     section: '1300',
     period: '2026-III',
     studentCount: 20,
+    competencies: ['Diseña aplicaciones web'],
     students: [],
   },
 ];
 
 let currentActivities: Array<Record<string, unknown>>;
+let currentArchivedActivities: Array<Record<string, unknown>>;
 
 describe('TeacherDashboard - organización y eliminación de actividades', () => {
   beforeEach(() => {
@@ -69,16 +72,30 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
         rubric: null,
       },
     ];
+    currentArchivedActivities = [];
     apiMock.mockReset();
     readXlsxFileMock.mockReset();
     apiMock.mockImplementation(async (path, options = {}) => {
       if (path === '/teacher/classes' && options.method === 'POST') return { id: 3 } as never;
       if (path === '/teacher/classes') return classes as never;
       if (path === '/teacher/activities' && !options.method) return currentActivities as never;
+      if (path === '/teacher/activities/archived' && !options.method) return currentArchivedActivities as never;
       if (path === '/teacher/rubrics') return [] as never;
       if (path.endsWith('/teacher-context') && !options.method) return { document: null } as never;
       if (path === '/teacher/activities/11' && options.method === 'DELETE') {
+        const archived = currentActivities.find((activity) => activity.id === 11);
         currentActivities = currentActivities.filter((activity) => activity.id !== 11);
+        if (archived) currentArchivedActivities.push({ ...archived, archivedAt: '2026-11-25T00:00:00.000Z' });
+        return { id: 11, archived: true } as never;
+      }
+      if (path === '/teacher/activities/11/restore' && options.method === 'PUT') {
+        const restored = currentArchivedActivities.find((activity) => activity.id === 11);
+        currentArchivedActivities = currentArchivedActivities.filter((activity) => activity.id !== 11);
+        if (restored) currentActivities.push(restored);
+        return { id: 11, restored: true } as never;
+      }
+      if (path === '/teacher/activities/11/permanent' && options.method === 'DELETE') {
+        currentArchivedActivities = currentArchivedActivities.filter((activity) => activity.id !== 11);
         return { id: 11, deleted: true } as never;
       }
       throw new Error(`Solicitud inesperada: ${path}`);
@@ -117,6 +134,7 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
         section: '1200',
         code: 'IS-901',
         period: 'III PAC 2026',
+        competencies: [],
       }),
     });
   });
@@ -257,6 +275,7 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
       }
       if (path === '/teacher/classes') return removableClasses as never;
       if (path === '/teacher/activities' && !options.method) return currentActivities as never;
+      if (path === '/teacher/activities/archived') return currentArchivedActivities as never;
       if (path === '/teacher/rubrics') return [] as never;
       throw new Error(`Solicitud inesperada: ${path}`);
     });
@@ -436,6 +455,7 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
       if (path === '/teacher/classes') return classes as never;
       if (path === '/teacher/activities' && options.method === 'POST') return { id: 13 } as never;
       if (path === '/teacher/activities') return currentActivities as never;
+      if (path === '/teacher/activities/archived') return currentArchivedActivities as never;
       if (path === '/teacher/rubrics') return [availableRubric] as never;
       throw new Error(`Solicitud inesperada: ${path}`);
     });
@@ -450,8 +470,9 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
     await inputs[0].setValue('Diseño de pruebas');
     await inputs[1].setValue('2026-10-30');
     await inputs[2].setValue('Proyecto');
-    await form.get('select').setValue('7');
-    await form.get('textarea').setValue('Prioriza la justificación de decisiones.');
+    await form.get('input[type="checkbox"]').setValue(true);
+    await form.get('[aria-label="Descripción del criterio 1"]').setValue('Justifica la solución');
+    await form.get('textarea[maxlength="5000"]').setValue('Prioriza la justificación de decisiones.');
 
     expect(form.text()).not.toContain('Fase de evaluación');
     await form.trigger('submit');
@@ -464,95 +485,50 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
         classId: 2,
         dueDate: '2026-10-30',
         activityType: 'Proyecto',
-        rubricId: 7,
         agentInstructions: 'Prioriza la justificación de decisiones.',
+        learningOutcomes: ['Argumenta sus decisiones'],
+        rubric: { rows: [{ description: 'Justifica la solución', points: 100 }] },
       }),
     });
     expect(wrapper.find('.class-activities-dashboard').exists()).toBe(true);
   });
 
-  it('construye la rúbrica progresivamente con ejemplos y ayudas de escritura', async () => {
-    routeMock.query = { section: 'rubrics' };
-    const wrapper = mount(TeacherDashboard, {
-      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
-    });
-    await flushPromises();
-
-    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
-    expect(wrapper.get('.rubric-example').text()).toContain('Sustenta sus ideas con evidencia');
-    expect(wrapper.get('.rubric-builder > label input').attributes('placeholder')).toContain(
-      'Rúbrica para ensayo',
-    );
-    expect(wrapper.get('.criterion-box input').attributes('placeholder')).toContain(
-      'Sustenta sus ideas',
-    );
-    expect(wrapper.get('.criterion-box textarea').attributes('placeholder')).toContain(
-      'No presenta evidencia',
-    );
-
-    await wrapper.get('.rubric-builder-actions button').trigger('click');
-    expect(wrapper.findAll('.criterion-box')).toHaveLength(2);
-    expect(wrapper.findAll('.criterion-remove')).toHaveLength(2);
-
-    await wrapper.findAll('.criterion-remove')[1].trigger('click');
-    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
-    expect(wrapper.find('.criterion-remove').exists()).toBe(false);
+  it('exige una tabla de 100 puntos dentro de la actividad y no crea rúbricas separadas', async () => {
+    const wrapper = await mountClassDashboard();
+    await wrapper.get('.class-activities-heading button').trigger('click');
+    const form = wrapper.get('[aria-labelledby="create-activity-title"] form');
+    const submit = form.get('.modal-actions .button.primary');
+    expect(submit.attributes('disabled')).toBeDefined();
+    await form.get('input[type="checkbox"]').setValue(true);
+    await form.get('[aria-label="Descripción del criterio 1"]').setValue('Justifica sus decisiones');
+    expect(submit.attributes('disabled')).toBeUndefined();
+    await form.get('[aria-label="Valoración del criterio 1"]').setValue(70);
+    expect(form.text()).toContain('Faltan 30.00 puntos');
+    expect(submit.attributes('disabled')).toBeDefined();
+    await form.get('.activity-rubric-editor .class-activities-heading button').trigger('click');
+    await form.get('[aria-label="Descripción del criterio 2"]').setValue('Valida mediante pruebas');
+    await form.get('[aria-label="Valoración del criterio 2"]').setValue(30);
+    expect(submit.attributes('disabled')).toBeUndefined();
+    expect(form.text()).toContain('100.00 / 100');
+    expect(apiMock.mock.calls.some(([path, options]) => path === '/teacher/rubrics' && options?.method === 'POST')).toBe(false);
+    wrapper.unmount();
   });
 
-  it('envía al backend únicamente los criterios agregados por el docente', async () => {
-    routeMock.query = { section: 'rubrics' };
-    const wrapper = mount(TeacherDashboard, {
-      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
-    });
-    await flushPromises();
-    await wrapper.get('.rubric-builder-actions button').trigger('click');
-
-    await wrapper.get('.rubric-builder > label input').setValue('Rúbrica breve');
-    const criterionCards = wrapper.findAll('.criterion-box');
-    for (const [index, card] of criterionCards.entries()) {
-      const inputs = card.findAll('input');
-      await inputs[0].setValue(`Criterio ${index + 1}`);
-      await inputs[1].setValue(`Dimensión ${index + 1}`);
-      for (const [levelIndex, descriptor] of card.findAll('textarea').entries()) {
-        await descriptor.setValue(`Descriptor ${index + 1}.${levelIndex + 1}`);
-      }
-    }
-
-    await wrapper.get('.rubric-builder').trigger('submit');
-    await flushPromises();
-
-    expect(apiMock).toHaveBeenCalledWith('/teacher/rubrics', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: 'Rúbrica breve',
-        criteria: [
-          {
-            name: 'Criterio 1',
-            dimension: 'Dimensión 1',
-            descriptors: {
-              level1: 'Descriptor 1.1',
-              level2: 'Descriptor 1.2',
-              level3: 'Descriptor 1.3',
-              level4: 'Descriptor 1.4',
-            },
-          },
-          {
-            name: 'Criterio 2',
-            dimension: 'Dimensión 2',
-            descriptors: {
-              level1: 'Descriptor 2.1',
-              level2: 'Descriptor 2.2',
-              level3: 'Descriptor 2.3',
-              level4: 'Descriptor 2.4',
-            },
-          },
-        ],
-      }),
-    });
-    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
+  it('permite elegir competencias de la clase y limpia la selección al cambiar de clase', async () => {
+    const wrapper = await mountClassDashboard();
+    await wrapper.get('.class-activities-heading button').trigger('click');
+    const form = wrapper.get('[aria-labelledby="create-activity-title"] form');
+    expect(form.text()).toContain('Argumenta sus decisiones');
+    expect(form.text()).not.toContain('Diseña aplicaciones web');
+    await form.get('input[type="checkbox"]').setValue(true);
+    await form.get('select').setValue('1');
+    expect(form.text()).toContain('Diseña aplicaciones web');
+    expect(form.findAll('input[type="checkbox"]')).toHaveLength(1);
+    expect((form.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false);
+    wrapper.unmount();
   });
 
-  it('confirma la eliminación, llama la API y retira la actividad de la clase', async () => {
+  it('archiva una actividad con entregas y permite restaurarla desde Archivo', async () => {
     const wrapper = await mountClassDashboard(1);
     const configureButton = wrapper.get('.class-activities-dashboard')
       .findAll('button')
@@ -561,18 +537,49 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
 
     const deleteButton = wrapper
       .findAll('button')
-      .find((button) => button.text() === 'Eliminar actividad');
+      .find((button) => button.text() === 'Archivar actividad');
     await deleteButton?.trigger('click');
     expect(wrapper.find('[role="alertdialog"]').text()).toContain('Aplicación con Vue');
 
     const confirmButton = wrapper
       .findAll('button')
-      .find((button) => button.text() === 'Sí, eliminar actividad');
+      .find((button) => button.text() === 'Sí, archivar actividad');
     await confirmButton?.trigger('click');
     await flushPromises();
 
     expect(apiMock).toHaveBeenCalledWith('/teacher/activities/11', { method: 'DELETE' });
-    expect(wrapper.text()).toContain('Actividad "Aplicación con Vue" eliminada');
+    expect(wrapper.text()).toContain('Actividad "Aplicación con Vue" archivada');
     expect(wrapper.get('.class-activities-dashboard').text()).not.toContain('Aplicación con Vue');
+
+    await wrapper.get('.class-dashboard-dialog .modal-close').trigger('click');
+    const archiveTab = wrapper.findAll('.teacher-tabs button').find((button) => button.text().includes('Archivo de actividades'));
+    await archiveTab?.trigger('click');
+    expect(wrapper.get('.archived-activity-card').text()).toContain('1 entrega conservada');
+    await wrapper.get('.archived-activity-card .button.secondary').trigger('click');
+    await flushPromises();
+    expect(apiMock).toHaveBeenCalledWith('/teacher/activities/11/restore', { method: 'PUT' });
+    expect(wrapper.text()).toContain('Actividad restaurada a su clase.');
+    expect(currentActivities.some((activity) => activity.id === 11)).toBe(true);
+  });
+
+  it('requiere confirmación explícita para eliminar definitivamente las evidencias archivadas', async () => {
+    currentArchivedActivities = [{
+      ...currentActivities[1],
+      archivedAt: '2026-11-25T00:00:00.000Z',
+    }];
+    routeMock.query = { section: 'archive' };
+    const wrapper = mount(TeacherDashboard, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    });
+    await flushPromises();
+
+    await wrapper.get('.archived-activity-card .button.danger').trigger('click');
+    const dialog = wrapper.get('[aria-labelledby="permanent-delete-title"]');
+    expect(dialog.text()).toContain('entregas, notas, bitácoras, conversaciones y archivos');
+    await dialog.get('button.button.danger').trigger('click');
+    await flushPromises();
+
+    expect(apiMock).toHaveBeenCalledWith('/teacher/activities/11/permanent', { method: 'DELETE' });
+    expect(wrapper.text()).toContain('El archivo está vacío');
   });
 });

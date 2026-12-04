@@ -40,6 +40,13 @@ const providerResult = (overrides: Record<string, unknown> = {}) => ({
     verification: 2,
     criticalThinking: 3,
   },
+  promptDimensionExplanations: {
+    relevance: 'Alinea los prompts con la tarea.',
+    clarity: 'Formula instrucciones comprensibles.',
+    refinement: 'Mejora la solicitud a partir de la respuesta.',
+    verification: 'Pide contrastar la evidencia.',
+    criticalThinking: 'Cuestiona la conclusión antes de aceptarla.',
+  },
   promptAssessmentSummary: 'Los prompts son pertinentes y requieren mayor verificación.',
   promptAssessments: [
     {
@@ -343,6 +350,8 @@ describe('AiEngineService', () => {
       expect(result.learningOutcomeAssessments).toHaveLength(2);
       expect(result.learningOutcomeAssessments[0].score).toBe(80);
       expect(result.learningOutcomeAssessments[1].score).toBeNull();
+      expect(result.learningOutcomeAssessments[1].explanation).toContain('falta evidencia verificable');
+      expect(result.learningOutcomeAssessments[1].explanation).toContain('Valida decisiones mediante casos límite');
       expect(result.learningOutcomeAssessments).not.toEqual(expect.arrayContaining([
         expect.objectContaining({ learningOutcome: 'Resultado no configurado por el docente.' }),
       ]));
@@ -473,6 +482,8 @@ describe('AiEngineService', () => {
     if (result.implemented) {
       expect(result.valuations[0].level).toBeNull();
       expect(result.valuations[0].explanation).toContain('No determinable');
+      expect(result.valuations[0].explanation).toContain('Argumentación');
+      expect(result.valuations[0].explanation).toContain('evidencia verificable');
       expect(result.promptAssessment?.scorePercentage).toBeNull();
       expect(result.promptAssessment?.prompts).toEqual([
         expect.objectContaining({ sequence: 0, score: null }),

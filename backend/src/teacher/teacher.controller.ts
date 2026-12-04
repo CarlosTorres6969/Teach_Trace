@@ -22,7 +22,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
-import { CreateClassDto, EnrollStudentDto, EnrollStudentsDto } from '../classes/classes.dto';
+import { CreateClassDto, EnrollStudentDto, EnrollStudentsDto, UpdateClassCompetenciesDto } from '../classes/classes.dto';
 import { User, UserRole } from '../entities/user.entity';
 import { SubmissionStatus } from '../entities/submission.entity';
 import { AssociateRubricDto, CreateRubricDto } from '../rubrics/rubrics.dto';
@@ -62,6 +62,11 @@ export class TeacherController {
     return this.teacherService.listEnrollments(user.id, classId);
   }
 
+  @Put('classes/:classId/competencies')
+  updateClassCompetencies(@CurrentUser() user: User, @Param('classId', ParseIntPipe) classId: number, @Body() input: UpdateClassCompetenciesDto) {
+    return this.teacherService.updateClassCompetencies(user.id, classId, input.competencies);
+  }
+
   @Post('classes/:classId/enrollments')
   enrollStudent(
     @CurrentUser() user: User,
@@ -92,6 +97,11 @@ export class TeacherController {
   @Get('activities')
   listActivities(@CurrentUser() user: User) {
     return this.teacherService.listActivities(user.id);
+  }
+
+  @Get('activities/archived')
+  listArchivedActivities(@CurrentUser() user: User) {
+    return this.teacherService.listArchivedActivities(user.id);
   }
 
   @Post('activities')
@@ -196,11 +206,27 @@ export class TeacherController {
   }
 
   @Delete('activities/:activityId')
-  deleteActivity(
+  archiveActivity(
     @CurrentUser() user: User,
     @Param('activityId', ParseIntPipe) activityId: number,
   ) {
-    return this.teacherService.deleteActivity(user.id, activityId);
+    return this.teacherService.archiveActivity(user.id, activityId);
+  }
+
+  @Put('activities/:activityId/restore')
+  restoreActivity(
+    @CurrentUser() user: User,
+    @Param('activityId', ParseIntPipe) activityId: number,
+  ) {
+    return this.teacherService.restoreActivity(user.id, activityId);
+  }
+
+  @Delete('activities/:activityId/permanent')
+  permanentlyDeleteActivity(
+    @CurrentUser() user: User,
+    @Param('activityId', ParseIntPipe) activityId: number,
+  ) {
+    return this.teacherService.permanentlyDeleteActivity(user.id, activityId);
   }
 
   @Get('submissions')

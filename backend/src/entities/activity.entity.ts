@@ -9,6 +9,7 @@ import {
 import { Rubric } from './rubric.entity';
 import { AcademicClass } from './class.entity';
 import { User } from './user.entity';
+import { dateColumnType } from '../database/database-column-types';
 
 export enum ActivityPhase {
   BASELINE = 'baseline',
@@ -76,6 +77,9 @@ export class Activity {
 
   @Column({ type: 'float', default: 1.0 })
   weight: number;
+
+  @Column({ type: dateColumnType, nullable: true })
+  archivedAt: Date | null;
 
   @Column({ type: 'simple-json', default: '[]' })
   viewedByStudents: ActivityView[];

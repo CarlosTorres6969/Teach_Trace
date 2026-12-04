@@ -10,8 +10,10 @@ El flujo base implementa:
 - Alta de cuentas docentes por un administrador, con contraseña temporal enviada por correo.
 - Gestión docente de clases, matrícula y retiro seguro de estudiantes con cuentas autorizadas.
 - Creación automática de estudiantes con contraseña temporal enviada por correo y cambio obligatorio en el primer acceso.
-- Actividades asociadas a una clase y resultados de aprendizaje, creadas primero como borrador y publicadas explícitamente por el docente después de asociar una rúbrica.
-- Rúbricas configurables de uno a veinte criterios, con cuatro niveles por criterio.
+- Competencias configurables por clase (hasta veinte), seleccionables al crear cada actividad.
+- Actividades creadas como borrador junto con su rúbrica en una única transacción; el docente las publica explícitamente.
+- Rúbrica integrada como tabla de descripción y puntos: de una a veinte filas que deben sumar exactamente 100, con hasta dos decimales. Las ponderaciones se aplican a las notas del docente, la sugerencia IA y las vistas del estudiante.
+- Compatibilidad con las rúbricas anteriores y su escala interna de cuatro niveles; crear una nueva rúbrica ya no requiere escribir los cuatro descriptores. Nivel 1 aporta 0 % de los puntos del criterio, nivel 2 un tercio, nivel 3 dos tercios y nivel 4 el total.
 - Bitácora estructurada obligatoria del proceso del estudiante.
 - Entrega conjunta de PDF, declaración de uso de IA y conversación textual completa con al menos un prompt y una respuesta.
 - Roster docente y consulta de todas las evidencias entregadas.
