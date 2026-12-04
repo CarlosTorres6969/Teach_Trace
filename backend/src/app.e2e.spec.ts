@@ -69,6 +69,63 @@ describe('TeachTrace API (integración)', () => {
     vapidSubject: process.env.VAPID_SUBJECT,
   };
 
+  it('calcula reportes del piloto solo para administrador, filtra y no expone contexto privado ni credenciales', async () => {
+    const period = 'PERIODO-REPORTE-QA';
+    const academicClass = await request('/api/teacher/classes', {
+      method: 'POST', headers: { ...sessionHeaders(teacher.sessionCookie), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Clase de reporte QA', section: '1000', code: 'REPORT-QA', period }),
+    });
+    expect(academicClass.response.status).toBe(201);
+    const reportClassId = (academicClass.body as { id: number }).id;
+    await dataSource.getRepository(Enrollment).save({ academicClass: { id: reportClassId }, student: { id: student.user.id }, active: true });
+    const reportActivityIds: number[] = [];
+    for (const phase of [ActivityPhase.BASELINE, ActivityPhase.PILOT]) {
+      const activityResponse = await request('/api/teacher/activities', {
+        method: 'POST', headers: { ...sessionHeaders(teacher.sessionCookie), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: `Reporte ${phase}`, classId: reportClassId, dueDate: '2026-12-01', activityType: 'Proyecto' }),
+      });
+      expect(activityResponse.response.status).toBe(201);
+      const id = (activityResponse.body as { id: number }).id;
+      reportActivityIds.push(id);
+      await dataSource.getRepository(Activity).update(id, {
+        evaluationPhase: phase,
+        teacherContextDocument: { fileName: 'SECRETO_PRIVADO.pdf', text: 'NO_REVELAR_CONTEXTO_PRIVADO', mimeType: 'application/pdf', storageKey: 'azure:private', size: 10 },
+      });
+      await prepareRequiredEvidence(id);
+      const delivered = await request(`/api/student/activities/${id}/submission`, { method: 'PUT', headers: sessionHeaders(student.sessionCookie), body: buildSubmitForm() });
+      expect(delivered.response.status).toBe(200);
+      const stored = await dataSource.getRepository(Submission).findOneOrFail({ where: { activity: { id }, student: { id: student.user.id } } });
+      await dataSource.getRepository(Submission).update(stored.id, {
+        status: SubmissionStatus.EVALUATED, evaluationStatus: EvaluationStatus.VALIDATED,
+        submittedAt: new Date('2026-11-15T00:00:00Z'), notificationSentAt: new Date('2026-11-17T00:00:00Z'),
+        publishedGradePercentage: phase === ActivityPhase.PILOT ? 90.48 : 60,
+      });
+      await dataSource.getRepository(AiDeclaration).update({ activity: { id }, student: { id: student.user.id } }, { detectedUsageLevel: 2 });
+      await dataSource.getRepository(Valuation).save({
+        activity: { id }, submission: { id: stored.id }, criterion: 'Argumentación de decisiones', dimension: 'Razonamiento',
+        aiValue: 4, teacherValue: phase === ActivityPhase.PILOT ? 4 : 2, confirmed: true,
+      });
+    }
+    const path = `/api/admin/reports/pilot?period=${encodeURIComponent(period)}&classId=${reportClassId}`;
+    expect((await request(path)).response.status).toBe(401);
+    for (const cookie of [student.sessionCookie, teacher.sessionCookie]) expect((await request(path, { headers: sessionHeaders(cookie) })).response.status).toBe(403);
+    const response = await request(path, { headers: sessionHeaders(admin.sessionCookie) });
+    expect(response.response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      totals: { activities: 2, submissions: 2, pilotSubmissions: 1, baselineSubmissions: 1, published: 2 },
+      metrics: { traceability: { value: 100, numerator: 1, denominator: 1 }, responsibleUse: { value: 100 }, feedback: { value: 2 }, concordance: { value: 100 }, improvement: { value: 2, denominator: 1 } },
+      evolution: expect.arrayContaining([expect.objectContaining({ id: reportActivityIds[1], averageGrade: 90.48 })]),
+    });
+    const json = JSON.stringify(response.body);
+    for (const secret of ['SECRETO_PRIVADO', 'NO_REVELAR_CONTEXTO_PRIVADO', 'storageKey', 'passwordHash', 'fileBase64', 'Prompt obligatorio de prueba']) expect(json).not.toContain(secret);
+    const evidence = (response.body as { evidence: Array<{ activityId: number }> }).evidence;
+    expect(evidence).toHaveLength(2);
+    expect(evidence.every((row) => reportActivityIds.includes(row.activityId))).toBe(true);
+    for (const suffix of ['?classId=-1', '?classId=no', '?period=NO-EXISTE', `?period=${period}&classId=${classId}`, '?private=true']) {
+      expect((await request(`/api/admin/reports/pilot${suffix}`, { headers: sessionHeaders(admin.sessionCookie) })).response.status).toBe(400);
+    }
+  });
+
   async function requestRaw(path: string, init: RequestInit = {}) {
     const response = await fetch(`${baseUrl}${path}`, init);
     const text = await response.text();

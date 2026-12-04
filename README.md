@@ -75,6 +75,25 @@ El backend es un solo proceso NestJS, separado internamente por dominios:
 - `evaluations` e `indicators`: módulos y entidades preparados para los requerimientos pendientes.
 - `student` y `teacher`: controladores de aplicación que orquestan los dominios según el rol.
 
+## Reportes del piloto para el administrador
+
+En modo administrador, **Reportes del piloto** abre `/admin/reports`. También está disponible
+desde la tarjeta **Reportes e indicadores** del inicio. El acceso a la API
+`GET /api/admin/reports/pilot` es exclusivo del administrador; docentes y estudiantes reciben 403.
+
+El reporte permite filtrar por período y clase y contiene indicadores de resultados, evolución
+por actividad, matriz de concordancia IA–docente y detalle de evidencias. Los botones **Exportar
+PDF** y **Exportar Excel** descargan todas las entregas del filtro, aunque la tabla esté paginada
+o tenga una búsqueda. La exportación ocurre en el navegador y no requiere modificar datos.
+
+Los indicadores principales usan actividades publicadas de fase piloto; las diferencias requieren
+una fase de línea base en el mismo filtro. Cada indicador muestra su denominador y definición.
+La mejora compara estudiante, clase y criterio en ambas fases; Kappa es no ponderado y se omite
+si es matemáticamente indefinido. Las notas directas de 0–100 prevalecen en los promedios de
+notas. No se inventan resultados de encuestas, líneas base ni mejoras sin datos comparables.
+El reporte no incluye archivos, textos de conversación, contraseñas ni contexto privado docente.
+No requiere migraciones de base de datos.
+
 ## Archivos de entregas en Azure Blob Storage
 
 Desde **Mis clases → Gestionar clase → Configurar actividad**, el docente propietario puede

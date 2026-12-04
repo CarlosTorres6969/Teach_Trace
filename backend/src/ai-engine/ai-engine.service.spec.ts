@@ -224,7 +224,15 @@ describe('AiEngineService', () => {
   });
 
   it('normaliza la respuesta por criterio sin generar una nota global', async () => {
-    global.fetch = jest.fn().mockResolvedValue(successfulResponse(providerResult()));
+    global.fetch = jest.fn().mockResolvedValue(successfulResponse(providerResult({
+      promptDimensionExplanations: {
+        relevance: 'Los prompts contrastan la conclusión con evidencia de la actividad.',
+        clarity: 'El estudiante pide una revisión concreta de su conclusión.',
+        refinement: 'El segundo prompt solicita mejorar el resultado después del contraste.',
+        verification: 'El primer prompt solicita verificar la conclusión con evidencia.',
+        criticalThinking: 'El estudiante contrasta y después refina su conclusión.',
+      },
+    })));
 
     const result = await configuredService().analyzeEvidence(evidence());
 
@@ -265,6 +273,13 @@ describe('AiEngineService', () => {
     expect(request.messages[1].content).not.toContain('possibleGrade');
     expect(request.messages[1].content).toContain('RESULTADOS_APRENDIZAJE_JSON');
     expect(request.messages[1].content).toContain('"sequence":0');
+  });
+
+  it('no calcula un porcentaje de prompts si el proveedor omite las justificaciones por dimensión', async () => {
+    global.fetch = jest.fn().mockResolvedValue(successfulResponse(providerResult()));
+    const result = await configuredService().analyzeEvidence(evidence());
+    expect(result.implemented).toBe(true);
+    if (result.implemented) expect(result.promptAssessment?.scorePercentage).toBeNull();
   });
 
   it('calcula la comprensión global como promedio de todos los resultados justificados', async () => {

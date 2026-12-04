@@ -120,6 +120,13 @@ onBeforeUnmount(() => {
     <p v-if="warning" class="alert warning" role="alert">{{ warning }}</p>
     <p v-if="error && !modalOpen" class="alert error" role="alert">{{ error }}</p>
 
+    <section class="panel" style="margin-bottom: 1.5rem">
+      <div class="admin-section-heading">
+        <div><span class="eyebrow">Seguimiento del piloto</span><h2>Reportes e indicadores</h2><p class="muted">Consulta trazabilidad, uso de IA, retroalimentación y concordancia docente con datos reales.</p></div>
+        <RouterLink class="button primary" to="/admin/reports">Ver reportes del piloto</RouterLink>
+      </div>
+    </section>
+
     <section class="section-block">
       <div class="admin-section-heading">
         <div>

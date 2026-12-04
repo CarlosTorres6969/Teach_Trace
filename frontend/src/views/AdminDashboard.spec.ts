@@ -15,7 +15,7 @@ const apiMock = vi.mocked(api);
 const wrappers: VueWrapper[] = [];
 
 function mountDashboard() {
-  const wrapper = mount(AdminDashboard);
+  const wrapper = mount(AdminDashboard, { global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } } });
   wrappers.push(wrapper);
   return wrapper;
 }

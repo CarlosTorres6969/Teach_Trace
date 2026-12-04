@@ -309,6 +309,7 @@ onBeforeUnmount(() => {
         </select>
       </label>
 
+      <RouterLink v-if="auth.user.role === 'admin'" class="button ghost" to="/admin/reports">Reportes del piloto</RouterLink>
       <RouterLink
         v-if="auth.user.role === 'student'"
         class="button ghost activities-nav-link"

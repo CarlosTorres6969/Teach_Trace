@@ -25,6 +25,7 @@ export const router = createRouter({
     { path: '/reset-password', component: ResetPasswordView, meta: { public: true } },
     { path: '/change-password', component: ChangeTemporaryPasswordView },
     { path: '/admin', component: AdminDashboard, meta: { role: 'admin' } },
+    { path: '/admin/reports', component: () => import('./views/AdminReportsView.vue'), meta: { role: 'admin' } },
     { path: '/student', component: StudentDashboard, meta: { role: 'student' } },
     { path: '/student/profile', component: StudentProfileView, meta: { role: 'student' } },
     { path: '/student/activities/:id', component: StudentActivityView, meta: { role: 'student' } },
