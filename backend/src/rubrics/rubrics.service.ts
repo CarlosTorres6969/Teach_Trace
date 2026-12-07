@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ActivitiesService } from '../activities/activities.service';
@@ -52,6 +52,9 @@ export class RubricsService {
     }
     if (rubric.activity) {
       throw new ConflictException('La rúbrica ya está asociada a otra actividad');
+    }
+    if (rubric.criteria?.some((criterion) => criterion.maxPoints != null)) {
+      throw new BadRequestException('La asociación de rúbricas por puntos está temporalmente deshabilitada');
     }
 
     const alreadyAssigned = await this.rubrics.findOne({ where: { activity: { id: activityId } } });

@@ -4,26 +4,36 @@ import { Rubric } from '../entities/rubric.entity';
 import { ActivitiesService } from './activities.service';
 
 describe('ActivitiesService', () => {
-  it('crea actividad, competencias y rúbrica de 100 puntos en una sola transacción', async () => {
-    const rubricRepository = { create: jest.fn((value) => value), save: jest.fn(async (value) => ({ id: 20, ...value })) };
+  it('crea actividad con competencias y asocia una rúbrica por niveles', async () => {
+    const rubric = { id: 20, activity: null, criteria: [{ name: 'Argumentación', dimension: 'Análisis', descriptors: { level1: 'Inicial', level2: 'Básico', level3: 'Competente', level4: 'Avanzado' } }] };
+    const rubricRepository = { findOne: jest.fn().mockResolvedValue(rubric), save: jest.fn(async (value) => value) };
     const activityRepository = { create: jest.fn((value) => value), save: jest.fn(async (value) => ({ id: 30, ...value })) };
     const manager = { getRepository: jest.fn((entity) => entity === Rubric ? rubricRepository : activityRepository) };
     const activities = { manager: { transaction: jest.fn(async (work) => work(manager)) } };
-    const classService = { ownedClass: jest.fn().mockResolvedValue({ id: 5, competencies: ['Analiza evidencia', 'Valida la solución'] }), classDetails: jest.fn().mockReturnValue({ name: 'Clase' }) };
+    const classService = { ownedClass: jest.fn().mockResolvedValue({ id: 5, competencies: ['Analiza evidencia'] }), classDetails: jest.fn().mockReturnValue({ name: 'Clase' }) };
     const service = new ActivitiesService(activities as never, {} as never, classService as never);
-    const result = await service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', learningOutcomes: ['Analiza evidencia'], rubric: { rows: [{ description: 'Argumentación', points: 70 }, { description: 'Pruebas', points: 30 }] } });
+    const result = await service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', learningOutcomes: ['Analiza evidencia'], rubricId: 20 });
     expect(result.learningOutcomes).toEqual(['Analiza evidencia']);
-    expect(result.rubric?.criteria.map((criterion) => criterion.maxPoints)).toEqual([70, 30]);
-    expect(result.rubric?.activity?.id).toBe(result.id);
-    expect(activities.manager.transaction).toHaveBeenCalledTimes(1);
+    expect(result.rubric).toBe(rubric);
+    expect(result.rubric?.criteria[0]).not.toHaveProperty('maxPoints');
   });
 
-  it.each([[], ['Competencia ajena']].map((learningOutcomes) => ({ learningOutcomes })))('rechaza competencias faltantes o de otra clase antes de crear registros', async ({ learningOutcomes }) => {
+  it.each([['Competencia ajena'], ['Competencia propia', 'Competencia propia']].map((learningOutcomes) => ({ learningOutcomes })))('rechaza competencias ajenas o duplicadas antes de crear registros', async ({ learningOutcomes }) => {
     const activities = { manager: { transaction: jest.fn() } };
     const classService = { ownedClass: jest.fn().mockResolvedValue({ id: 5, competencies: ['Competencia propia'] }) };
     const service = new ActivitiesService(activities as never, {} as never, classService as never);
-    await expect(service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', learningOutcomes, rubric: { rows: [{ description: 'Criterio', points: 100 }] } })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', learningOutcomes, rubricId: 20 })).rejects.toBeInstanceOf(BadRequestException);
     expect(activities.manager.transaction).not.toHaveBeenCalled();
+  });
+
+  it('no permite asociar una rúbrica histórica por puntos a una actividad nueva', async () => {
+    const rubricRepository = { findOne: jest.fn().mockResolvedValue({ id: 20, activity: null, criteria: [{ name: 'Criterio', maxPoints: 100 }] }) };
+    const activityRepository = { create: jest.fn(), save: jest.fn() };
+    const activities = { manager: { transaction: jest.fn(async (work) => work({ getRepository: (entity: unknown) => entity === Rubric ? rubricRepository : activityRepository })) } };
+    const classService = { ownedClass: jest.fn().mockResolvedValue({ id: 5, competencies: [] }), classDetails: jest.fn().mockReturnValue({ name: 'Clase' }) };
+    const service = new ActivitiesService(activities as never, {} as never, classService as never);
+    await expect(service.create({ id: 2 } as never, { title: 'Tarea', classId: 5, dueDate: '2026-12-20', activityType: 'Proyecto', rubricId: 20 })).rejects.toBeInstanceOf(BadRequestException);
+    expect(activityRepository.save).not.toHaveBeenCalled();
   });
   it('cambia solo el nombre de una actividad propia, sin guardar ni modificar otros campos', async () => {
     const activities = {

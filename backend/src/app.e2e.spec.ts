@@ -7,6 +7,7 @@ import { DataSource } from 'typeorm';
 import { configureApp } from './app.setup';
 import { AuthService } from './auth/auth.service';
 import { Activity, ActivityPhase } from './entities/activity.entity';
+import { Rubric } from './entities/rubric.entity';
 import { AiEngineSettings } from './entities/ai-engine-settings.entity';
 import { AiEngineSettingsService } from './ai-engine/ai-engine-settings.service';
 import { AiDeclaration } from './entities/ai-declaration.entity';
@@ -4412,9 +4413,9 @@ describe('TeachTrace API (integración)', () => {
     expect(invalidFilter.response.status).toBe(400);
   });
 
-  it('rúbrica ponderada: crea competencias por clase, rúbrica y actividad juntas y publica una nota de 70/100', async () => {
+  it('mantiene competencias y rúbricas por niveles, bloquea puntos nuevos y conserva notas históricas', async () => {
     const headers = { ...sessionHeaders(teacher.sessionCookie), 'Content-Type': 'application/json' };
-    const newClass = await requestRaw('/api/teacher/classes', { method: 'POST', headers, body: JSON.stringify({ name: 'Clase con competencias', section: '1400', code: 'RUB-100', period: 'III-2026', competencies: ['  Argumenta sus decisiones  ', 'Valida mediante pruebas'] }) });
+    const newClass = await requestRaw('/api/teacher/classes', { method: 'POST', headers, body: JSON.stringify({ name: 'Clase con competencias', section: '1400', code: 'RUB-NIV', period: 'III-2026', competencies: ['  Argumenta sus decisiones  ', 'Valida mediante pruebas'] }) });
     expect(newClass.response.status).toBe(201);
     const targetClassId = (newClass.body as { id: number }).id;
     const classRecord = await dataSource.getRepository(AcademicClass).findOneByOrFail({ id: targetClassId });
@@ -4423,9 +4424,13 @@ describe('TeachTrace API (integración)', () => {
     expect((await requestRaw(catalogEndpoint, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ competencies: [] }) })).response.status).toBe(401);
     expect((await requestRaw(catalogEndpoint, { method: 'PUT', headers: { ...sessionHeaders(student.sessionCookie), 'Content-Type': 'application/json' }, body: JSON.stringify({ competencies: [] }) })).response.status).toBe(403);
     expect((await requestRaw(catalogEndpoint, { method: 'PUT', headers, body: JSON.stringify({ competencies: [' ', 'Duplicada', 'Duplicada'] }) })).response.status).toBe(400);
-    const input = { title: 'Tarea ponderada', classId: targetClassId, dueDate: '2027-01-15', activityType: 'Proyecto', learningOutcomes: ['Argumenta sus decisiones'], rubric: { rows: [{ description: ' Argumenta la solución ', points: 70 }, { description: 'Pruebas verificables', points: 30 }] } };
+    const rubricResponse = await requestRaw('/api/teacher/rubrics', { method: 'POST', headers, body: JSON.stringify({ name: 'Rúbrica por niveles', criteria: ['Argumenta la solución', 'Pruebas verificables'].map((name, index) => ({ name, dimension: 'Dimensión ' + (index + 1), descriptors: { level1: 'Inicial', level2: 'Básico', level3: 'Competente', level4: 'Avanzado' } })) }) });
+    expect(rubricResponse.response.status).toBe(201);
+    const rubricId = (rubricResponse.body as { id: number }).id;
+    const input = { title: 'Actividad con competencias', classId: targetClassId, dueDate: '2027-01-15', activityType: 'Proyecto', learningOutcomes: ['Argumenta sus decisiones'], rubricId };
     const countBefore = await dataSource.getRepository(Activity).count();
     for (const invalid of [
+      { ...input, rubric: { rows: [{ description: 'Criterio con puntos', points: 100 }] } },
       { ...input, rubric: { rows: [{ description: 'No suma cien', points: 99.99 }] } },
       { ...input, learningOutcomes: ['Competencia de otra clase'] },
       { ...input, classId: 999999 },
@@ -4437,13 +4442,22 @@ describe('TeachTrace API (integración)', () => {
     const id = (created.body as { id: number }).id;
     const activity = await dataSource.getRepository(Activity).findOneOrFail({ where: { id }, relations: { rubric: true } });
     expect(activity.academicClass.id).toBe(targetClassId);
-    expect(activity.rubric?.criteria.map((criterion) => criterion.maxPoints)).toEqual([70, 30]);
+    expect(activity.rubric?.criteria.map((criterion) => criterion.maxPoints)).toEqual([undefined, undefined]);
     expect(activity.rubric?.criteria[0].name).toBe('Argumenta la solución');
     // Updating the class catalog must not rewrite existing activity evidence.
     expect((await requestRaw(catalogEndpoint, { method: 'PUT', headers, body: JSON.stringify({ competencies: ['Nueva competencia'] }) })).response.status).toBe(200);
     expect((await dataSource.getRepository(Activity).findOneByOrFail({ id })).learningOutcomes).toEqual(['Argumenta sus decisiones']);
     expect((await requestRaw(`/api/teacher/classes/${targetClassId}/enrollments`, { method: 'POST', headers, body: JSON.stringify({ email: 'estudiante@unah.edu.hn' }) })).response.status).toBe(201);
     expect((await requestRaw(`/api/teacher/activities/${id}/publish`, { method: 'PUT', headers })).response.status).toBe(200);
+    // Simulate a rubric saved before this deferral, without using a now-disabled API.
+    const historicalCriteria = activity.rubric!.criteria.map((criterion, index) => ({ ...criterion, maxPoints: index === 0 ? 70 : 30 }));
+    await dataSource.getRepository(Rubric).update(rubricId, { criteria: historicalCriteria });
+    const historicalFree = await dataSource.getRepository(Rubric).save(dataSource.getRepository(Rubric).create({ name: 'Histórica por puntos', criteria: historicalCriteria, teacher: { id: teacher.user.id }, activity: null }));
+    const deniedNew = await requestRaw('/api/teacher/activities', { method: 'POST', headers, body: JSON.stringify({ ...input, learningOutcomes: ['Nueva competencia'], rubricId: historicalFree.id }) });
+    expect(deniedNew.response.status).toBe(400);
+    expect(deniedNew.body).toMatchObject({ message: expect.stringContaining('temporalmente deshabilitada') });
+    expect((await requestRaw(`/api/teacher/activities/${id}/rubric`, { method: 'PUT', headers, body: JSON.stringify({ rubricId: historicalFree.id }) })).response.status).toBe(400);
+    expect((await requestRaw(`/api/teacher/activities/${id}/rubric`, { method: 'PUT', headers, body: JSON.stringify({ rubricId }) })).response.status).toBe(200);
     await prepareRequiredEvidence(id);
     const form = new FormData();
     for (const [key, value] of Object.entries({ productText: 'Producto final con argumentos verificables.', toolName: 'ChatGPT', usageLevel: '2', purpose: 'Verificar argumentos', promptSummary: 'Contrasté la solución' })) form.set(key, value);

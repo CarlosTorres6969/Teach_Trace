@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LoaderCircleIcon, Trash2Icon } from '@lucide/vue';
+import { LightbulbIcon, LoaderCircleIcon, PlusIcon, Trash2Icon } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import readXlsxFile from 'read-excel-file';
 import { useRoute } from 'vue-router';
@@ -7,12 +7,11 @@ import { api, apiBlob } from '../api';
 import { prepareTeacherContextFile } from '../teacher-context-upload';
 import { auth } from '../auth';
 import PageLoader from '../components/PageLoader.vue';
-import ActivityRubricEditor, { type ActivityRubricRow } from '../components/ActivityRubricEditor.vue';
 import {
   extractEnrollmentStudents,
   MAX_ENROLLMENT_FILE_SIZE,
 } from '../excel-enrollments';
-import type { AcademicClass, Activity, Rubric } from '../types';
+import type { AcademicClass, Activity, Criterion, Rubric } from '../types';
 
 const classes = ref<AcademicClass[]>([]);
 const activities = ref<Activity[]>([]);
@@ -20,11 +19,11 @@ const rubrics = ref<Rubric[]>([]);
 const loading = ref(true);
 const error = ref('');
 const message = ref('');
-type TeacherSection = 'classes';
+type TeacherSection = 'classes' | 'rubrics';
 const route = useRoute();
 
 function sectionFromQuery(value: unknown): TeacherSection {
-  return 'classes';
+  return value === 'rubrics' ? value : 'classes';
 }
 
 const section = ref<TeacherSection>(sectionFromQuery(route.query.section));
@@ -33,11 +32,9 @@ const classCompetenciesText = ref('');
 const competenciesDraft = ref('');
 const savingCompetencies = ref(false);
 const creatingActivity = ref(false);
-const activityRubricRows = ref<ActivityRubricRow[]>([{ description: '', points: 100 }]);
 const selectedCompetencies = ref<string[]>([]);
 const activityClass = computed(() => classes.value.find((item) => item.id === activityForm.classId));
 const activityCompetencies = computed(() => activityClass.value?.competencies ?? []);
-const rubricValid = computed(() => activityRubricRows.value.length > 0 && activityRubricRows.value.every((row) => row.description.trim() && typeof row.points === 'number' && Number.isFinite(row.points) && row.points > 0 && row.points <= 100 && Math.abs(row.points * 100 - Math.round(row.points * 100)) < 0.000001) && activityRubricRows.value.reduce((sum, row) => sum + Math.round(Number(row.points) * 100), 0) === 10000 && new Set(activityRubricRows.value.map((row) => row.description.trim().toLowerCase())).size === activityRubricRows.value.length);
 const enrollmentEmails = reactive<Record<number, string>>({});
 const enrollmentNames = reactive<Record<number, string>>({});
 const activityForm = reactive({
@@ -50,6 +47,8 @@ const activityForm = reactive({
 });
 const outcomes = reactive<Record<number, string>>({});
 const selectedRubrics = reactive<Record<number, number | undefined>>({});
+const rubricName = ref('');
+const criteria = ref<Criterion[]>(emptyRubric());
 const MAX_LEARNING_OUTCOMES = 20;
 const MAX_LEARNING_OUTCOME_LENGTH = 500;
 const MAX_LEARNING_OUTCOMES_TEXT_LENGTH =
@@ -104,6 +103,7 @@ const selectedStudent = computed(
 const selectedActivity = computed(
   () => activities.value.find((activity) => activity.id === selectedActivityId.value) ?? null,
 );
+const availableRubrics = computed(() => rubrics.value.filter((rubric) => rubric.activityId == null && !rubric.criteria.some((criterion) => criterion.maxPoints != null)));
 const selectedClassActivities = computed(() =>
   selectedClassId.value == null
     ? []
@@ -114,6 +114,75 @@ const selectedClassActivities = computed(() =>
           first.title.localeCompare(second.title),
         ),
 );
+
+// Índice de los niveles para iterar en el template
+const LEVELS = [1, 2, 3, 4] as const;
+const DESCRIPTOR_MAX = 1000;
+const MIN_RUBRIC_CRITERIA = 1;
+const MAX_RUBRIC_CRITERIA = 20;
+const LEVEL_PLACEHOLDERS: Record<(typeof LEVELS)[number], string> = {
+  1: 'Ej. No presenta evidencia suficiente del criterio.',
+  2: 'Ej. Presenta evidencia parcial y requiere mejoras importantes.',
+  3: 'Ej. Cumple el criterio de forma clara, con detalles por mejorar.',
+  4: 'Ej. Cumple el criterio de forma completa, clara y fundamentada.',
+};
+
+function duplicateTextErrors(
+  field: 'name' | 'dimension',
+  label: 'criterio' | 'dimensión',
+): Record<number, string> {
+  const article = label === 'dimensión' ? 'La' : 'El';
+  const seen = new Map<string, number>();
+  const errors: Record<number, string> = {};
+  criteria.value.forEach((criterion, index) => {
+    const value = criterion[field].trim();
+    const key = value.toLowerCase();
+    if (!key) return;
+    if (seen.has(key)) {
+      const firstIndex = seen.get(key)!;
+      errors[index] = `${article} ${label} "${value}" ya está usado en el criterio ${firstIndex + 1}.`;
+      errors[firstIndex] ??= `${article} ${label} "${value}" está duplicado.`;
+    } else {
+      seen.set(key, index);
+    }
+  });
+  return errors;
+}
+
+// Detecta dimensiones duplicadas y devuelve un mapa índice → error
+const duplicateDimensionErrors = computed<Record<number, string>>(() =>
+  duplicateTextErrors('dimension', 'dimensión'),
+);
+const duplicateNameErrors = computed<Record<number, string>>(() =>
+  duplicateTextErrors('name', 'criterio'),
+);
+
+const hasDuplicateDimensions = computed(() => Object.keys(duplicateDimensionErrors.value).length > 0);
+const hasDuplicateNames = computed(() => Object.keys(duplicateNameErrors.value).length > 0);
+const hasRubricDuplicates = computed(() => hasDuplicateDimensions.value || hasDuplicateNames.value);
+
+function emptyCriterion(): Criterion {
+  return { name: '', dimension: '', descriptors: { level1: '', level2: '', level3: '', level4: '' } };
+}
+
+function emptyRubric(): Criterion[] {
+  return [emptyCriterion()];
+}
+
+function addCriterion() {
+  if (criteria.value.length >= MAX_RUBRIC_CRITERIA) {
+    error.value = `Una rúbrica puede tener hasta ${MAX_RUBRIC_CRITERIA} criterios.`;
+    return;
+  }
+  error.value = '';
+  criteria.value.push(emptyCriterion());
+}
+
+function removeCriterion(index: number) {
+  if (criteria.value.length <= MIN_RUBRIC_CRITERIA) return;
+  criteria.value.splice(index, 1);
+  error.value = '';
+}
 
 async function load() {
   try {
@@ -238,15 +307,14 @@ function formatFileSize(bytes: number) {
 
 async function createActivity() {
   if (creatingActivity.value) return;
-  if (!rubricValid.value || !selectedCompetencies.value.length) {
-    error.value = 'Selecciona al menos una competencia y completa una rúbrica sin descripciones repetidas que sume exactamente 100 puntos.';
+  if (!activityForm.rubricId || !selectedCompetencies.value.length) {
+    error.value = 'Selecciona al menos una competencia y una rúbrica de evaluación disponible.';
     return;
   }
   creatingActivity.value = true;
   const classId = activityForm.classId;
   const created = await act('Actividad creada como borrador', async () => {
-    const { rubricId: _legacyRubricId, ...basicFields } = activityForm;
-    await api('/teacher/activities', { method: 'POST', body: JSON.stringify({ ...basicFields, learningOutcomes: selectedCompetencies.value, rubric: { rows: activityRubricRows.value } }) });
+    await api('/teacher/activities', { method: 'POST', body: JSON.stringify({ ...activityForm, learningOutcomes: selectedCompetencies.value }) });
     Object.assign(activityForm, {
       title: '',
       classId: 0,
@@ -531,6 +599,22 @@ async function removeStudent() {
   }
 }
 
+async function createRubric() {
+  // Validación de duplicados en cliente antes de enviar
+  if (hasRubricDuplicates.value) {
+    error.value = 'Cada criterio debe tener un nombre y una dimensión únicos.';
+    return;
+  }
+  await act('Rúbrica creada', async () => {
+    await api('/teacher/rubrics', {
+      method: 'POST', body: JSON.stringify({ name: rubricName.value, criteria: criteria.value }),
+    });
+    rubricName.value = '';
+    criteria.value = emptyRubric();
+    await load();
+  });
+}
+
 async function act(success: string, action: () => Promise<unknown>): Promise<boolean> {
   error.value = ''; message.value = '';
   try {
@@ -569,11 +653,15 @@ function openCreateActivity(classId: number) {
   selectedClassId.value = classId;
   activityForm.classId = classId;
   activityForm.rubricId = 0;
-  activityRubricRows.value = [{ description: '', points: 100 }];
   selectedCompetencies.value = [];
   activeModal.value = 'create-activity';
 }
 
+
+function openRubrics() {
+  closeModal();
+  section.value = 'rubrics';
+}
 
 function openActivityDetail(activityId: number) {
   clearFeedback();
@@ -642,6 +730,7 @@ onBeforeUnmount(() => {
     </section>
     <nav class="tabs teacher-tabs">
       <button :class="{ active: section === 'classes' }" @click="section = 'classes'">Clases y matrícula</button>
+      <button :class="{ active: section === 'rubrics' }" @click="section = 'rubrics'">Rúbricas</button>
     </nav>
     <p v-if="message" class="alert success">{{ message }}</p>
     <p v-if="error" class="alert error">{{ error }}</p>
@@ -692,6 +781,133 @@ onBeforeUnmount(() => {
           <p>Crea tu primera clase para comenzar a matricular estudiantes y preparar actividades.</p>
           <button class="button primary" type="button" @click="openCreateClass">Crear primera clase</button>
         </div>
+      </section>
+    </template>
+
+    <template v-else>
+      <form class="panel form-stack rubric-builder" @submit.prevent="createRubric">
+        <div>
+          <h2>Nueva rúbrica</h2>
+          <p class="muted">
+            Agrega únicamente los criterios que necesitas. Cada criterio debe tener una dimensión
+            y cuatro descriptores diferentes, desde el desempeño inicial hasta el avanzado.
+          </p>
+        </div>
+        <details class="rubric-example">
+          <summary><LightbulbIcon class="ui-icon" aria-hidden="true" /> Ver un ejemplo</summary>
+          <div>
+            <strong>Dimensión:</strong> Argumentación
+            <span><strong>Criterio:</strong> Sustenta sus ideas con evidencia pertinente.</span>
+            <span><strong>Nivel 1:</strong> Presenta afirmaciones sin evidencia.</span>
+            <span><strong>Nivel 4:</strong> Integra evidencia confiable y explica cómo respalda sus ideas.</span>
+          </div>
+        </details>
+        <label>
+          Nombre de la rúbrica
+          <input
+            v-model.trim="rubricName"
+            required
+            maxlength="160"
+            placeholder="Ej. Rúbrica para ensayo argumentativo"
+          />
+        </label>
+        <div class="rubric-builder-heading">
+          <div>
+            <h3>Criterios de evaluación</h3>
+            <p class="muted">Completa el primero y agrega más cuando los necesites.</p>
+          </div>
+          <span>{{ criteria.length }} de {{ MAX_RUBRIC_CRITERIA }}</span>
+        </div>
+        <fieldset
+          v-for="(criterion, index) in criteria"
+          :key="index"
+          class="criterion-box"
+          :class="{ 'criterion-box--error': duplicateDimensionErrors[index] || duplicateNameErrors[index] }"
+        >
+          <legend class="criterion-legend">
+            <span>Criterio {{ index + 1 }}</span>
+            <button
+              v-if="criteria.length > MIN_RUBRIC_CRITERIA"
+              class="criterion-remove"
+              type="button"
+              :aria-label="`Eliminar criterio ${index + 1}`"
+              :title="`Eliminar criterio ${index + 1}`"
+              @click="removeCriterion(index)"
+            >
+              <Trash2Icon class="ui-icon" aria-hidden="true" />
+              Eliminar
+            </button>
+          </legend>
+          <div class="form-grid">
+            <label>
+              Criterio que se evaluará
+              <input
+                v-model.trim="criterion.name"
+                required
+                maxlength="120"
+                placeholder="Ej. Sustenta sus ideas con evidencia pertinente"
+                :aria-invalid="!!duplicateNameErrors[index]"
+              />
+              <span class="char-hint muted">{{ criterion.name.length }}/120</span>
+              <span v-if="duplicateNameErrors[index]" class="field-error" role="alert">
+                {{ duplicateNameErrors[index] }}
+              </span>
+            </label>
+            <label>
+              Dimensión
+              <input
+                v-model.trim="criterion.dimension"
+                required
+                maxlength="120"
+                placeholder="Ej. Argumentación"
+                :aria-invalid="!!duplicateDimensionErrors[index]"
+              />
+              <span class="char-hint muted">{{ criterion.dimension.length }}/120</span>
+              <span v-if="duplicateDimensionErrors[index]" class="field-error" role="alert">
+                {{ duplicateDimensionErrors[index] }}
+              </span>
+            </label>
+            <label v-for="level in LEVELS" :key="level">
+              Nivel {{ level }}
+              <textarea
+                v-model.trim="criterion.descriptors[`level${level}` as keyof typeof criterion.descriptors]"
+                rows="2"
+                required
+                :maxlength="DESCRIPTOR_MAX"
+                :placeholder="LEVEL_PLACEHOLDERS[level]"
+              />
+              <span class="char-hint muted">
+                {{ criterion.descriptors[`level${level}` as keyof typeof criterion.descriptors].length }}/{{ DESCRIPTOR_MAX }}
+              </span>
+            </label>
+          </div>
+        </fieldset>
+        <div class="rubric-builder-actions">
+          <button
+            class="button secondary"
+            type="button"
+            :disabled="criteria.length >= MAX_RUBRIC_CRITERIA"
+            @click="addCriterion"
+          >
+            <PlusIcon class="ui-icon" aria-hidden="true" />
+            Agregar otro criterio
+          </button>
+          <small class="muted">Puedes agregar hasta {{ MAX_RUBRIC_CRITERIA }} criterios.</small>
+        </div>
+        <p v-if="hasRubricDuplicates" class="alert error" role="alert">
+          Revisa los criterios marcados: los nombres y las dimensiones no pueden repetirse.
+        </p>
+        <button class="button primary rubric-submit" :disabled="hasRubricDuplicates">Crear rúbrica</button>
+      </form>
+      <section class="section-block">
+        <div class="section-title"><h2>Rúbricas disponibles</h2><span>{{ rubrics.length }}</span></div>
+        <article v-for="rubric in rubrics" :key="rubric.id" class="panel">
+          <h3>{{ rubric.name }}</h3><p class="muted">{{ rubric.criteria.length }} criterio(s)</p>
+          <details v-for="(criterion, index) in rubric.criteria" :key="index">
+            <summary>{{ criterion.name }} — {{ criterion.dimension }}</summary>
+            <ol><li v-for="level in 4" :key="level">Nivel {{ level }}: {{ criterion.descriptors[`level${level}` as keyof typeof criterion.descriptors] }}</li></ol>
+          </details>
+        </article>
       </section>
     </template>
 
@@ -1048,7 +1264,18 @@ onBeforeUnmount(() => {
             <p v-if="!activityCompetencies.length" class="alert warning">La clase todavía no tiene competencias. Agrégalas desde «Gestionar clase» antes de crear la actividad.</p>
             <small v-else class="muted">Selecciona al menos una competencia de esta clase.</small>
           </fieldset>
-          <ActivityRubricEditor v-model="activityRubricRows" class="span-2" :disabled="creatingActivity" />
+          <label>Rúbrica de evaluación
+            <select v-model.number="activityForm.rubricId" required>
+              <option :value="0" disabled>Selecciona una rúbrica disponible</option>
+              <option v-for="rubric in availableRubrics" :key="rubric.id" :value="rubric.id">
+                {{ rubric.name }}
+              </option>
+            </select>
+          </label>
+          <div v-if="!availableRubrics.length" class="alert warning span-2 create-activity-rubric-warning">
+            <span>Necesitas una rúbrica libre antes de crear la actividad.</span>
+            <button class="button secondary" type="button" @click="openRubrics">Crear una rúbrica</button>
+          </div>
           <label class="span-2">Instrucciones personalizadas para el agente
             <textarea
               v-model="activityForm.agentInstructions"
@@ -1062,7 +1289,7 @@ onBeforeUnmount(() => {
           </label>
           <div class="modal-actions span-2">
             <button class="button secondary" type="button" :disabled="creatingActivity" @click="returnToClassDashboard">Cancelar</button>
-            <button class="button primary" :disabled="creatingActivity || !rubricValid || !selectedCompetencies.length">
+            <button class="button primary" :disabled="creatingActivity || !activityForm.rubricId || !selectedCompetencies.length">
               <LoaderCircleIcon v-if="creatingActivity" class="ui-icon icon-spin" aria-hidden="true" />
               {{ creatingActivity ? 'Creando actividad…' : 'Crear actividad' }}
             </button>
@@ -1174,15 +1401,9 @@ onBeforeUnmount(() => {
           <section class="modal-section">
             <div>
               <h3>Rúbrica de evaluación</h3>
-              <p class="muted">Criterios y valoración definidos para esta actividad.</p>
+              <p class="muted">Selecciona la rúbrica cuyos criterios se utilizarán para evaluar las entregas.</p>
             </div>
-            <div v-if="selectedActivity.rubric?.criteria.some((criterion) => criterion.maxPoints != null)" class="rubric-table-scroll">
-              <table class="activity-rubric-table"><thead><tr><th scope="col">Descripción</th><th scope="col">Valoración</th></tr></thead>
-                <tbody><tr v-for="criterion in selectedActivity.rubric.criteria" :key="criterion.name"><td>{{ criterion.name }}</td><td>{{ criterion.maxPoints }} puntos</td></tr></tbody>
-                <tfoot><tr><th scope="row">Total</th><td>100 puntos</td></tr></tfoot>
-              </table>
-            </div>
-            <div v-else class="association-row">
+            <div class="association-row">
               <label>Rúbrica asociada
                 <select v-model="selectedRubrics[selectedActivity.id]">
                   <option :value="undefined">Selecciona una rúbrica</option>
@@ -1190,7 +1411,7 @@ onBeforeUnmount(() => {
                     v-for="rubric in rubrics"
                     :key="rubric.id"
                     :value="rubric.id"
-                    :disabled="rubric.activityId != null && rubric.activityId !== selectedActivity.id"
+                    :disabled="(rubric.activityId != null && rubric.activityId !== selectedActivity.id) || (rubric.criteria.some((criterion) => criterion.maxPoints != null) && rubric.activityId !== selectedActivity.id)"
                   >
                     {{ rubric.name }}{{ rubric.activityId != null && rubric.activityId !== selectedActivity.id ? ' — asociada a otra actividad' : '' }}
                   </option>

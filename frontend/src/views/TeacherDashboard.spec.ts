@@ -298,7 +298,7 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
     });
     await flushPromises();
 
-    expect(wrapper.findAll('.teacher-tabs button')).toHaveLength(1);
+    expect(wrapper.findAll('.teacher-tabs button')).toHaveLength(2);
     expect(wrapper.findAll('.teacher-tabs button')[0].classes()).toContain('active');
     expect(wrapper.findAll('.teacher-catalog-card')[0].text()).toContain('Crear actividad');
   });
@@ -454,7 +454,7 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
     await inputs[1].setValue('2026-10-30');
     await inputs[2].setValue('Proyecto');
     await form.get('input[type="checkbox"]').setValue(true);
-    await form.get('[aria-label="Descripción del criterio 1"]').setValue('Justifica la solución');
+    await form.findAll('select')[1].setValue('7');
     await form.get('textarea[maxlength="5000"]').setValue('Prioriza la justificación de decisiones.');
 
     expect(form.text()).not.toContain('Fase de evaluación');
@@ -468,32 +468,24 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
         classId: 2,
         dueDate: '2026-10-30',
         activityType: 'Proyecto',
+        rubricId: 7,
         agentInstructions: 'Prioriza la justificación de decisiones.',
         learningOutcomes: ['Argumenta sus decisiones'],
-        rubric: { rows: [{ description: 'Justifica la solución', points: 100 }] },
       }),
     });
     expect(wrapper.find('.class-activities-dashboard').exists()).toBe(true);
   });
 
-  it('exige una tabla de 100 puntos dentro de la actividad y no crea rúbricas separadas', async () => {
+  it('no muestra puntos y permite volver al editor de rúbricas por niveles', async () => {
     const wrapper = await mountClassDashboard();
     await wrapper.get('.class-activities-heading button').trigger('click');
     const form = wrapper.get('[aria-labelledby="create-activity-title"] form');
-    const submit = form.get('.modal-actions .button.primary');
-    expect(submit.attributes('disabled')).toBeDefined();
-    await form.get('input[type="checkbox"]').setValue(true);
-    await form.get('[aria-label="Descripción del criterio 1"]').setValue('Justifica sus decisiones');
-    expect(submit.attributes('disabled')).toBeUndefined();
-    await form.get('[aria-label="Valoración del criterio 1"]').setValue(70);
-    expect(form.text()).toContain('Faltan 30.00 puntos');
-    expect(submit.attributes('disabled')).toBeDefined();
-    await form.get('.activity-rubric-editor .class-activities-heading button').trigger('click');
-    await form.get('[aria-label="Descripción del criterio 2"]').setValue('Valida mediante pruebas');
-    await form.get('[aria-label="Valoración del criterio 2"]').setValue(30);
-    expect(submit.attributes('disabled')).toBeUndefined();
-    expect(form.text()).toContain('100.00 / 100');
-    expect(apiMock.mock.calls.some(([path, options]) => path === '/teacher/rubrics' && options?.method === 'POST')).toBe(false);
+    expect(form.find('.activity-rubric-editor').exists()).toBe(false);
+    expect(form.find('input[type="number"]').exists()).toBe(false);
+    expect(form.text()).not.toContain('100 puntos');
+    await form.get('.create-activity-rubric-warning button').trigger('click');
+    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
+    expect(wrapper.findAll('.criterion-box textarea')).toHaveLength(4);
     wrapper.unmount();
   });
 
@@ -509,6 +501,87 @@ describe('TeacherDashboard - organización y eliminación de actividades', () =>
     expect(form.findAll('input[type="checkbox"]')).toHaveLength(1);
     expect((form.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false);
     wrapper.unmount();
+  });
+
+  it('construye la rúbrica progresivamente con ejemplos y ayudas de escritura', async () => {
+    routeMock.query = { section: 'rubrics' };
+    const wrapper = mount(TeacherDashboard, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    });
+    await flushPromises();
+
+    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
+    expect(wrapper.get('.rubric-example').text()).toContain('Sustenta sus ideas con evidencia');
+    expect(wrapper.get('.rubric-builder > label input').attributes('placeholder')).toContain(
+      'Rúbrica para ensayo',
+    );
+    expect(wrapper.get('.criterion-box input').attributes('placeholder')).toContain(
+      'Sustenta sus ideas',
+    );
+    expect(wrapper.get('.criterion-box textarea').attributes('placeholder')).toContain(
+      'No presenta evidencia',
+    );
+
+    await wrapper.get('.rubric-builder-actions button').trigger('click');
+    expect(wrapper.findAll('.criterion-box')).toHaveLength(2);
+    expect(wrapper.findAll('.criterion-remove')).toHaveLength(2);
+
+    await wrapper.findAll('.criterion-remove')[1].trigger('click');
+    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
+    expect(wrapper.find('.criterion-remove').exists()).toBe(false);
+  });
+
+  it('envía al backend únicamente los criterios agregados por el docente', async () => {
+    routeMock.query = { section: 'rubrics' };
+    const wrapper = mount(TeacherDashboard, {
+      global: { stubs: { RouterLink: { template: '<a><slot /></a>' } } },
+    });
+    await flushPromises();
+    await wrapper.get('.rubric-builder-actions button').trigger('click');
+
+    await wrapper.get('.rubric-builder > label input').setValue('Rúbrica breve');
+    const criterionCards = wrapper.findAll('.criterion-box');
+    for (const [index, card] of criterionCards.entries()) {
+      const inputs = card.findAll('input');
+      await inputs[0].setValue(`Criterio ${index + 1}`);
+      await inputs[1].setValue(`Dimensión ${index + 1}`);
+      for (const [levelIndex, descriptor] of card.findAll('textarea').entries()) {
+        await descriptor.setValue(`Descriptor ${index + 1}.${levelIndex + 1}`);
+      }
+    }
+
+    await wrapper.get('.rubric-builder').trigger('submit');
+    await flushPromises();
+
+    expect(apiMock).toHaveBeenCalledWith('/teacher/rubrics', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Rúbrica breve',
+        criteria: [
+          {
+            name: 'Criterio 1',
+            dimension: 'Dimensión 1',
+            descriptors: {
+              level1: 'Descriptor 1.1',
+              level2: 'Descriptor 1.2',
+              level3: 'Descriptor 1.3',
+              level4: 'Descriptor 1.4',
+            },
+          },
+          {
+            name: 'Criterio 2',
+            dimension: 'Dimensión 2',
+            descriptors: {
+              level1: 'Descriptor 2.1',
+              level2: 'Descriptor 2.2',
+              level3: 'Descriptor 2.3',
+              level4: 'Descriptor 2.4',
+            },
+          },
+        ],
+      }),
+    });
+    expect(wrapper.findAll('.criterion-box')).toHaveLength(1);
   });
 
   it('confirma la eliminación, llama la API y retira la actividad de la clase', async () => {
