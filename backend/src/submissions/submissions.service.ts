@@ -27,7 +27,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { SubmitEvidenceDto } from './submit-evidence.dto';
 import { DocumentRepositoryService } from './document-repository.service';
 import { ensureSubmissionCanBeEdited } from './submission-edit-policy';
-import { explicitPublishedGrade } from './published-grade';
+import { explicitPublishedGrade, storedTeacherGrade } from './published-grade';
 import { rubricPercentage } from '../rubrics/weighted-rubric';
 import { MAX_SUBMISSION_FILE_SIZE, PrepareSubmissionUploadDto } from './prepare-submission-upload.dto';
 
@@ -423,7 +423,9 @@ export class SubmissionsService {
         ? rubricPercentage(activity.rubric?.criteria ?? [], valuations, 'ai')
         : null,
       publishedGradePercentage: explicitPublishedGrade(submission),
-      teacherGradePercentage: explicitPublishedGrade(submission) ?? rubricPercentage(activity.rubric?.criteria ?? [], valuations, 'teacher'),
+      // Only this teacher-owned endpoint exposes the manual grade while it is still a draft.
+      manualGradePercentage: storedTeacherGrade(submission),
+      teacherGradePercentage: storedTeacherGrade(submission) ?? rubricPercentage(activity.rubric?.criteria ?? [], valuations, 'teacher'),
       valuations: valuations.map((valuation) => ({
         id: valuation.id,
         criterion: valuation.criterion,

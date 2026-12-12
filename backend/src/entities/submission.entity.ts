@@ -111,6 +111,7 @@ export class Submission {
   @Column({ type: 'text', default: '' })
   feedback: string;
 
+  /** Teacher override: private draft until status is EVALUATED. */
   @Column({ type: 'float', nullable: true })
   publishedGradePercentage: number | null;
 

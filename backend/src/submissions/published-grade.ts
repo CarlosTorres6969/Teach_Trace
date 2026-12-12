@@ -1,9 +1,13 @@
 import { Submission, SubmissionStatus } from '../entities/submission.entity';
 
-export function explicitPublishedGrade(submission: Pick<Submission, 'status' | 'publishedGradePercentage'>): number | null {
+export function storedTeacherGrade(submission: Pick<Submission, 'publishedGradePercentage'>): number | null {
   const grade = submission.publishedGradePercentage;
-  return submission.status === SubmissionStatus.EVALUATED && typeof grade === 'number' &&
+  return typeof grade === 'number' &&
     Number.isFinite(grade) && grade >= 0 && grade <= 100 ? grade : null;
+}
+
+export function explicitPublishedGrade(submission: Pick<Submission, 'status' | 'publishedGradePercentage'>): number | null {
+  return submission.status === SubmissionStatus.EVALUATED ? storedTeacherGrade(submission) : null;
 }
 
 export function publishedGradeAsLevel(submission: Pick<Submission, 'status' | 'publishedGradePercentage'>): number | null {

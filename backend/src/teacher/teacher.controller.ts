@@ -29,6 +29,7 @@ import { AssociateRubricDto, CreateRubricDto } from '../rubrics/rubrics.dto';
 import { SubmissionsService } from '../submissions/submissions.service';
 import { ConfirmValuationDto } from './confirm-valuation.dto';
 import { UpdatePublishedGradeDto } from './update-published-grade.dto';
+import { CloseEvaluationDto } from './close-evaluation.dto';
 import { UpdateFeedbackDto } from './update-feedback.dto';
 import { TeacherService } from './teacher.service';
 import { TeacherValuationsService } from './teacher-valuations.service';
@@ -291,8 +292,9 @@ export class TeacherController {
   closeEvaluation(
     @CurrentUser() user: User,
     @Param('submissionId', ParseIntPipe) submissionId: number,
+    @Body() input: CloseEvaluationDto,
   ) {
-    return this.teacherValuationsService.closeEvaluationManually(user.id, submissionId);
+    return this.teacherValuationsService.closeEvaluationManually(user.id, submissionId, input ?? {});
   }
 
   @Put('submissions/:submissionId/feedback')

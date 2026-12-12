@@ -15,6 +15,7 @@ import { Valuation } from '../entities/valuation.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ConfirmValuationDto } from './confirm-valuation.dto';
 import { UpdatePublishedGradeDto } from './update-published-grade.dto';
+import { CloseEvaluationDto } from './close-evaluation.dto';
 
 @Injectable()
 export class TeacherValuationsService {
@@ -61,22 +62,25 @@ export class TeacherValuationsService {
   async updatePublishedGrade(teacherId: number, submissionId: number, input: UpdatePublishedGradeDto) {
     const submission = await this.loadSubmission(submissionId);
     await this.activitiesService.ownedActivity(teacherId, submission.activity.id);
-    if (submission.status !== SubmissionStatus.EVALUATED) {
-      throw new BadRequestException('La evaluación debe estar publicada para corregir su nota');
+    if (![SubmissionStatus.SUBMITTED, SubmissionStatus.UNDER_REVIEW, SubmissionStatus.EVALUATED].includes(submission.status)) {
+      throw new BadRequestException('El estudiante debe entregar su trabajo antes de asignarle una nota');
     }
     const result = await this.submissions.update(
-      { id: submissionId, status: SubmissionStatus.EVALUATED },
+      { id: submissionId, status: submission.status },
       { publishedGradePercentage: input.gradePercentage },
     );
-    if (!result.affected) throw new BadRequestException('La evaluación ya no está publicada');
+    if (!result.affected) throw new BadRequestException('La entrega cambió de estado; recarga antes de guardar la nota');
     return { submissionId, gradePercentage: input.gradePercentage };
   }
 
-  async closeEvaluationManually(teacherId: number, submissionId: number) {
+  async closeEvaluationManually(teacherId: number, submissionId: number, input: CloseEvaluationDto = {}) {
     const submission = await this.loadSubmission(submissionId);
     await this.activitiesService.ownedActivity(teacherId, submission.activity.id);
     if (submission.status === SubmissionStatus.EVALUATED) {
       throw new BadRequestException('La evaluación ya fue publicada');
+    }
+    if (![SubmissionStatus.SUBMITTED, SubmissionStatus.UNDER_REVIEW].includes(submission.status)) {
+      throw new BadRequestException('El estudiante debe entregar su trabajo antes de publicar una evaluación');
     }
     const valuations = await this.valuations.find({ where: { submission: { id: submissionId } } });
     const requiredCriteria = submission.activity.rubric?.criteria?.length ?? 0;
@@ -84,6 +88,8 @@ export class TeacherValuationsService {
         (valuations.length < requiredCriteria || valuations.some((valuation) => !valuation.confirmed))) {
       throw new BadRequestException('Debe confirmar todos los criterios antes de publicar la evaluación');
     }
+    // Persist the chosen grade and publication status together, without publishing a provisional score first.
+    if (input.gradePercentage !== undefined) submission.publishedGradePercentage = input.gradePercentage;
     await this.closeEvaluation(submission);
     return { submissionId, status: SubmissionStatus.EVALUATED };
   }

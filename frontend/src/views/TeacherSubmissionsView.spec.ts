@@ -161,6 +161,110 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     return wrapper;
   }
 
+  function pendingGrade(confirmed = true) {
+    const base = apiMock.getMockImplementation()!;
+    let manualGrade: number | null = null;
+    const valuation = {
+      id: 21, criterion: 'Argumentación', dimension: 'Análisis',
+      aiValue: null, aiExplanation: '', teacherValue: confirmed ? 3 : null,
+      teacherComment: '', confirmed,
+    };
+    apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === '/teacher/submissions/7/published-grade' && options?.method === 'PUT') {
+        manualGrade = JSON.parse(String(options.body)).gradePercentage;
+        return { submissionId: 7, gradePercentage: manualGrade };
+      }
+      if (path === '/teacher/submissions/7/valuations/21' && options?.method === 'PUT') {
+        Object.assign(valuation, JSON.parse(String(options.body)), { confirmed: true });
+        return { ...valuation };
+      }
+      if (path === '/teacher/submissions/7/close' && options?.method === 'PUT') {
+        return { submissionId: 7, status: 'evaluated' };
+      }
+      const result = await base(path, options);
+      return path === '/teacher/submissions/7' ? {
+        ...result, status: 'under_review', aiAnalyzedAt: null,
+        aiStrengths: null, aiImprovements: null, aiComparison: null,
+        aiSuggestedGradePercentage: null, teacherGradePercentage: manualGrade,
+        manualGradePercentage: manualGrade, publishedGradePercentage: null,
+        valuations: [{ ...valuation }],
+      } : result;
+    });
+  }
+
+  it.each([0, 90.48, 100])('guarda %s antes de publicar, sin depender de la IA y conserva el borrador al reabrir', async (grade) => {
+    pendingGrade();
+    const wrapper = await openPublishedGrade();
+    const form = wrapper.get('.published-grade-form');
+    expect(form.text()).toContain('Nota a publicar');
+    expect(form.text()).toContain('Guardar borrador de nota');
+    expect(wrapper.find('.published-grade-editor').exists()).toBe(false);
+    await form.get('input').setValue(String(grade));
+    await form.trigger('submit');
+    await flushPromises();
+    expect(apiMock).toHaveBeenLastCalledWith('/teacher/submissions/7/published-grade', {
+      method: 'PUT', body: JSON.stringify({ gradePercentage: grade }),
+    });
+    expect(wrapper.get('.valuation-save-toast').text()).toContain('borrador');
+    expect(wrapper.find('.valuation-close-row').exists()).toBe(true);
+    await wrapper.get('.submission-list button').trigger('click');
+    await flushPromises();
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe(String(grade));
+    expect(apiMock.mock.calls.some(([path]) => path.endsWith('/close'))).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('publica la nota escrita directamente y no la sobrescribe al confirmar criterios', async () => {
+    pendingGrade(false);
+    const wrapper = await openPublishedGrade();
+    await wrapper.get('.published-grade-form input').setValue('83.25');
+    await wrapper.get('.valuation-editor select').setValue('4');
+    await wrapper.get('.valuation-editor button').trigger('click');
+    await flushPromises();
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('83.25');
+    await wrapper.get('.valuation-close-row button').trigger('click');
+    await flushPromises();
+    expect(apiMock).toHaveBeenCalledWith('/teacher/submissions/7/close', {
+      method: 'PUT', body: JSON.stringify({ gradePercentage: 83.25 }),
+    });
+    expect(apiMock.mock.calls.some(([path]) => path.endsWith('/published-grade'))).toBe(false);
+    expect(wrapper.get('.published-grade-form').text()).toContain('Nota publicada');
+    expect(wrapper.get('.valuation-panel-header [data-status="evaluated"]').text()).toBe('Publicada');
+    wrapper.unmount();
+  });
+
+  it('no guarda ni publica notas pendientes vacías, fuera de rango o con más de dos decimales', async () => {
+    pendingGrade();
+    const wrapper = await openPublishedGrade();
+    const form = wrapper.get('.published-grade-form');
+    for (const invalid of ['', '-1', '101', '90.481']) {
+      await form.get('input').setValue(invalid);
+      expect(form.get('button').attributes('disabled')).toBeDefined();
+      expect(wrapper.get('.valuation-close-row button').attributes('disabled')).toBeDefined();
+      const calls = apiMock.mock.calls.length;
+      await form.trigger('submit');
+      await flushPromises();
+      expect(apiMock.mock.calls).toHaveLength(calls);
+    }
+    wrapper.unmount();
+  });
+
+  it('conserva la nota escrita si falla la publicación y permite reintentar', async () => {
+    pendingGrade();
+    const wrapper = await openPublishedGrade();
+    await wrapper.get('.published-grade-form input').setValue('88');
+    apiMock.mockRejectedValueOnce(new Error('No se pudo publicar'));
+    await wrapper.get('.valuation-close-row button').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('No se pudo publicar');
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('88');
+    expect(wrapper.get('.valuation-close-row button').attributes('disabled')).toBeUndefined();
+    await wrapper.get('.valuation-close-row button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.valuation-close-row').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('corrige la nota publicada y mantiene la evaluación publicada', async () => {
     const valuation = publishedGrade();
     const wrapper = await openPublishedGrade();
@@ -399,9 +503,9 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     expect(text).toContain('Argumenta una solución usando evidencia verificable.');
     expect(text).toContain('Contrasta dos casos en el producto final.');
     expect(text).toContain('no constituye una calificación');
-    expect(text).toContain('Sugerencia porcentual de la IA');
+    expect(text).toContain('Calificación final del docente');
     expect(text).toContain('Sugerencia IA66.67%');
-    expect(text).toContain('Decisión docente confirmadaPendiente');
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('');
     expect(text).toContain('no publica ni reemplaza la calificación');
     expect(text).toContain('Valoración de prompts');
     expect(text).toContain('66.67%');
@@ -452,7 +556,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     await cards[1].get('select').setValue('1');
     await cards[1].get('button').trigger('click');
     await flushPromises();
-    expect(wrapper.get('.grade-comparison').text()).toContain('70%');
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('70');
     expect(detailRequests).toBe(1);
     wrapper.unmount();
   });
@@ -501,7 +605,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     await wrapper.get('.submission-list button').trigger('click');
     await flushPromises();
 
-    expect(wrapper.text()).toContain('Decisión docente confirmadaPendiente');
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('');
     expect(wrapper.find('.valuation-grid').exists()).toBe(true);
     expect(wrapper.get('.valuation-editor button .ui-icon').element.tagName.toLowerCase()).toBe('svg');
     const confirmButton = wrapper.get('.valuation-editor button');
@@ -509,7 +613,7 @@ describe('TeacherSubmissionsView - resumen de prompts', () => {
     await confirmButton.trigger('click');
     await flushPromises();
 
-    expect(wrapper.text()).toContain('Decisión docente confirmada100%');
+    expect((wrapper.get('.published-grade-form input').element as HTMLInputElement).value).toBe('100');
     expect(detailRequests).toBe(1);
     expect(wrapper.get('.valuation-editor button').element).toBe(confirmButton.element);
     expect(wrapper.text()).toContain('Evidencia suficiente.');

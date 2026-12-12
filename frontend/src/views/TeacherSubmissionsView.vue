@@ -93,6 +93,7 @@ type SubmissionDetail = SubmissionSummary & {
   aiSuggestedGradePercentage: number | null;
   teacherGradePercentage: number | null;
   publishedGradePercentage?: number | null;
+  manualGradePercentage?: number | null;
   aiAnalyzedAt: string | null;
   valuations: ValuationItem[];
   aiConversation: null | { messages: ConversationMessage[] };
@@ -148,6 +149,7 @@ const savingValuation = ref<Record<number, boolean>>({});
 const editingPublishedGrade = ref(false);
 const valuationSavePending = computed(() => Object.values(savingValuation.value).some(Boolean));
 const publishedGradeDraft = ref<number | string>('');
+const gradeDraftEdited = ref(false);
 const savingPublishedGrade = ref(false);
 const validPublishedGrade = computed(() => {
   const value = publishedGradeDraft.value;
@@ -255,6 +257,7 @@ async function openSubmission(id: number, preserveMessage = false) {
     };
     feedbackDraft.value = detail.feedback ?? '';
     publishedGradeDraft.value = detail.teacherGradePercentage ?? '';
+    gradeDraftEdited.value = false;
     editingPublishedGrade.value = false;
     resetValuationDrafts();
   } catch (cause) {
@@ -349,7 +352,7 @@ function promptDimensionWidth(score: number | null): string {
 }
 
 async function saveValuation(valuationId: number) {
-  if (!selected.value || savingValuation.value[valuationId]) return;
+  if (!selected.value || savingValuation.value[valuationId] || closingEvaluation.value) return;
   if (selected.value.status === 'evaluated' && !editingPublishedGrade.value) return;
   const submissionId = selected.value.id;
   savingValuation.value[valuationId] = true;
@@ -376,10 +379,10 @@ async function saveValuation(valuationId: number) {
         teacherComment: updated.teacherComment ?? '',
       };
     }
-    selected.value.teacherGradePercentage = selected.value.publishedGradePercentage ?? percentageFromConfirmedValuations(
+    selected.value.teacherGradePercentage = selected.value.manualGradePercentage ?? selected.value.publishedGradePercentage ?? percentageFromConfirmedValuations(
       selected.value.valuations,
     );
-    if (!savingPublishedGrade.value) publishedGradeDraft.value = selected.value.teacherGradePercentage ?? '';
+    if (!savingPublishedGrade.value && !gradeDraftEdited.value) publishedGradeDraft.value = selected.value.teacherGradePercentage ?? '';
     showValuationMessage(selected.value.status === 'evaluated'
       ? `Nota publicada actualizada. Criterio "${updated.criterion}" guardado.`
       : `Criterio "${updated.criterion}" guardado.`);
@@ -411,7 +414,7 @@ function percentageFromConfirmedValuations(valuations: ValuationItem[]): number 
 
 async function savePublishedGrade() {
   const submission = selected.value;
-  if (!submission || submission.status !== 'evaluated' || !validPublishedGrade.value || savingPublishedGrade.value || valuationSavePending.value) return;
+  if (!submission || !validPublishedGrade.value || savingPublishedGrade.value || valuationSavePending.value || closingEvaluation.value) return;
   const gradePercentage = publishedGradeDraft.value as number;
   savingPublishedGrade.value = true;
   error.value = '';
@@ -422,9 +425,11 @@ async function savePublishedGrade() {
     );
     if (selected.value?.id !== submission.id) return;
     selected.value.teacherGradePercentage = updated.gradePercentage;
-    selected.value.publishedGradePercentage = updated.gradePercentage;
+    selected.value.manualGradePercentage = updated.gradePercentage;
+    if (selected.value.status === 'evaluated') selected.value.publishedGradePercentage = updated.gradePercentage;
     publishedGradeDraft.value = updated.gradePercentage;
-    showValuationMessage('Nota publicada actualizada.');
+    gradeDraftEdited.value = false;
+    showValuationMessage(selected.value.status === 'evaluated' ? 'Nota publicada actualizada.' : 'Nota guardada como borrador. El estudiante la verá al publicar la evaluación.');
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'No se pudo guardar la nota';
   } finally {
@@ -433,13 +438,25 @@ async function savePublishedGrade() {
 }
 
 async function closeEvaluation() {
-  if (!selected.value || closingEvaluation.value) return;
+  const submission = selected.value;
+  if (!submission || closingEvaluation.value || savingPublishedGrade.value || valuationSavePending.value) return;
+  if (!validPublishedGrade.value) {
+    error.value = 'Ingresa una nota final de 0 a 100, con hasta dos decimales, antes de publicar.';
+    return;
+  }
+  const gradePercentage = publishedGradeDraft.value as number;
   closingEvaluation.value = true;
   error.value = '';
   try {
-    await api(`/teacher/submissions/${selected.value.id}/close`, { method: 'PUT' });
+    await api(`/teacher/submissions/${submission.id}/close`, { method: 'PUT', body: JSON.stringify({ gradePercentage }) });
     message.value = 'Evaluación publicada. El estudiante recibirá una notificación.';
-    selected.value.status = 'evaluated';
+    if (selected.value?.id === submission.id) {
+      selected.value.status = 'evaluated';
+      selected.value.teacherGradePercentage = gradePercentage;
+      selected.value.manualGradePercentage = gradePercentage;
+      selected.value.publishedGradePercentage = gradePercentage;
+      gradeDraftEdited.value = false;
+    }
     await load();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'No se pudo cerrar la evaluación';
@@ -760,10 +777,10 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section v-if="selected.aiAnalyzedAt || selected.status === 'evaluated'" class="grade-suggestion">
+        <section class="grade-suggestion">
           <div>
             <span class="eyebrow">Referencia para el docente</span>
-            <h3>Sugerencia porcentual de la IA</h3>
+            <h3>Calificación final del docente</h3>
           </div>
           <div class="grade-comparison">
             <article>
@@ -776,20 +793,16 @@ onBeforeUnmount(() => {
             </article>
             <article>
               <span>Decisión docente confirmada</span>
-              <form v-if="selected.status === 'evaluated'" class="published-grade-form" @submit.prevent="savePublishedGrade">
+              <form class="published-grade-form" @submit.prevent="savePublishedGrade">
                 <label>
-                  Nota publicada (0–100)
-                  <input v-model.number="publishedGradeDraft" type="number" min="0" max="100" step="0.01" required :disabled="savingPublishedGrade || valuationSavePending" />
+                  {{ selected.status === 'evaluated' ? 'Nota publicada (0–100)' : 'Nota a publicar (0–100)' }}
+                  <input v-model.number="publishedGradeDraft" type="number" min="0" max="100" step="0.01" required :disabled="savingPublishedGrade || valuationSavePending || closingEvaluation" @input="gradeDraftEdited = true" />
                 </label>
-                <button class="button secondary" :disabled="savingPublishedGrade || valuationSavePending || !validPublishedGrade || publishedGradeDraft === selected.teacherGradePercentage">
-                  {{ savingPublishedGrade ? 'Guardando…' : 'Guardar nota' }}
+                <button class="button secondary" :disabled="savingPublishedGrade || closingEvaluation || valuationSavePending || !validPublishedGrade || publishedGradeDraft === (selected.manualGradePercentage ?? selected.publishedGradePercentage)">
+                  {{ savingPublishedGrade ? 'Guardando…' : selected.status === 'evaluated' ? 'Guardar nota' : 'Guardar borrador de nota' }}
                 </button>
               </form>
-              <strong v-else>
-                {{ selected.teacherGradePercentage === null
-                  ? 'Pendiente'
-                  : `${selected.teacherGradePercentage}%` }}
-              </strong>
+              <p v-if="selected.status !== 'evaluated'" class="muted">La nota es privada hasta publicar la evaluación. Puedes guardarla como borrador o publicarla directamente.</p>
             </article>
           </div>
           <div
@@ -897,7 +910,9 @@ onBeforeUnmount(() => {
           <!-- Cerrar evaluación -->
           <div v-if="selected.status !== 'evaluated'" class="valuation-close-row">
             <p class="muted valuation-close-hint">
-              {{ allConfirmed()
+              {{ !validPublishedGrade
+                ? 'Ingresa una nota final de 0 a 100, con hasta dos decimales, antes de publicar.'
+                : allConfirmed()
                 ? 'Todos los criterios están confirmados. Puedes publicar la evaluación.'
                 : `Confirma todos los criterios antes de publicar (${selected.valuations.filter(v => v.confirmed).length}/${selected.valuations.length} listos).`
               }}
@@ -905,7 +920,7 @@ onBeforeUnmount(() => {
             <button
               class="button primary"
               type="button"
-              :disabled="closingEvaluation"
+              :disabled="closingEvaluation || savingPublishedGrade || valuationSavePending || !validPublishedGrade"
               @click="closeEvaluation"
             >
               <LoaderCircleIcon v-if="closingEvaluation" class="ui-icon icon-spin" aria-hidden="true" />

@@ -3377,7 +3377,9 @@ describe('TeachTrace API (integración)', () => {
       method: 'PUT', headers: { ...sessionHeaders(teacher.sessionCookie), 'Content-Type': 'application/json' },
       body: JSON.stringify({ gradePercentage: 90 }),
     });
-    expect(beforePublication.response.status).toBe(400);
+    expect(beforePublication.response.status).toBe(200);
+    // Exercise legacy rubric-based correction independently from the new saved draft override.
+    await dataSource.getRepository(Submission).update(submId, { publishedGradePercentage: null });
     const rubric = await request('/api/teacher/rubrics', {
       method: 'POST', headers: { ...sessionHeaders(teacher.sessionCookie), 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'Rúbrica para corregir nota publicada', criteria: buildCriteria() }),
@@ -4474,6 +4476,56 @@ describe('TeachTrace API (integración)', () => {
     expect(studentView.body).toMatchObject({ gradePercentage: 70 });
     const chart = await requestRaw(`/api/student/performance-chart?classId=${targetClassId}`, { headers: sessionHeaders(student.sessionCookie) });
     expect(chart.body).toMatchObject({ myGrades: [70], classAverage: [70] });
+  });
+
+  it('guarda una nota privada antes de publicar, publica la nota elegida y permite editarla después', async () => {
+    const { newActivityId, submId } = await createEvaluatedSubmission();
+    const headers = { ...sessionHeaders(teacher.sessionCookie), 'Content-Type': 'application/json' };
+    const gradePath = `/api/teacher/submissions/${submId}/published-grade`;
+    const closePath = `/api/teacher/submissions/${submId}/close`;
+    const studentHeaders = sessionHeaders(student.sessionCookie);
+    const gradeNotifications = () => dataSource.getRepository(Notification).count({ where: { activityId: newActivityId, type: NotificationType.GRADE_PUBLISHED } });
+    const beforeNotifications = await gradeNotifications();
+    for (const gradePercentage of [0, 90.48]) {
+      const saved = await requestRaw(gradePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage }) });
+      expect(saved.response.status).toBe(200);
+      const detail = await requestRaw(`/api/teacher/submissions/${submId}`, { headers });
+      expect(detail.body).toMatchObject({ manualGradePercentage: gradePercentage, teacherGradePercentage: gradePercentage, publishedGradePercentage: null });
+      const results = await requestRaw(`/api/student/activities/${newActivityId}/results`, { headers: studentHeaders });
+      expect(results.body).toMatchObject({ gradePercentage: null, valuations: [] });
+      const record = await dataSource.getRepository(Submission).findOneByOrFail({ id: submId });
+      expect(record.status).not.toBe(SubmissionStatus.EVALUATED);
+      expect(await gradeNotifications()).toBe(beforeNotifications);
+    }
+    expect((await requestRaw(gradePath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gradePercentage: 70 }) })).response.status).toBe(401);
+    expect((await requestRaw(gradePath, { method: 'PUT', headers: { ...studentHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ gradePercentage: 70 }) })).response.status).toBe(403);
+    // A student's replacement submission invalidates the previously saved private grade.
+    expect((await requestRaw(`/api/student/activities/${newActivityId}/submission`, { method: 'PUT', headers: studentHeaders, body: buildSubmitForm() })).response.status).toBe(200);
+    expect((await dataSource.getRepository(Submission).findOneByOrFail({ id: submId })).publishedGradePercentage).toBeNull();
+    expect((await requestRaw(gradePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage: 88 }) })).response.status).toBe(200);
+    const rubric = await requestRaw('/api/teacher/rubrics', { method: 'POST', headers, body: JSON.stringify({ name: 'Rúbrica de nota inicial', criteria: buildCriteria() }) });
+    expect(rubric.response.status).toBe(201);
+    expect((await requestRaw(`/api/teacher/activities/${newActivityId}/rubric`, { method: 'PUT', headers, body: JSON.stringify({ rubricId: (rubric.body as { id: number }).id }) })).response.status).toBe(200);
+    expect((await requestRaw(`/api/teacher/activities/${newActivityId}/evaluation`, { method: 'POST', headers })).response.status).toBe(201);
+    expect((await requestRaw(closePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage: 73.25 }) })).response.status).toBe(400);
+    expect((await dataSource.getRepository(Submission).findOneByOrFail({ id: submId })).publishedGradePercentage).toBe(88);
+    const valuations = await dataSource.getRepository(Valuation).find({ where: { submission: { id: submId } } });
+    for (const valuation of valuations) expect((await requestRaw(`/api/teacher/submissions/${submId}/valuations/${valuation.id}`, { method: 'PUT', headers, body: JSON.stringify({ teacherValue: 3 }) })).response.status).toBe(200);
+    for (const gradePercentage of [-1, 101, 90.481, '90', null]) {
+      expect((await requestRaw(closePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage }) })).response.status).toBe(400);
+    }
+    expect(await gradeNotifications()).toBe(beforeNotifications);
+    expect((await requestRaw(closePath, { method: 'PUT', headers: { ...studentHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ gradePercentage: 73.25 }) })).response.status).toBe(403);
+    expect((await requestRaw(closePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage: 73.25 }) })).response.status).toBe(200);
+    const published = await requestRaw(`/api/student/activities/${newActivityId}/results`, { headers: studentHeaders });
+    expect(published.body).toMatchObject({ status: 'evaluated', gradePercentage: 73.25 });
+    expect((await dataSource.getRepository(Submission).findOneByOrFail({ id: submId })).publishedGradePercentage).toBe(73.25);
+    const afterNotifications = await gradeNotifications();
+    expect(afterNotifications).toBeGreaterThan(beforeNotifications);
+    expect((await requestRaw(gradePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage: 0 }) })).response.status).toBe(200);
+    expect((await requestRaw(`/api/student/activities/${newActivityId}/results`, { headers: studentHeaders })).body).toMatchObject({ status: 'evaluated', gradePercentage: 0 });
+    expect(await gradeNotifications()).toBe(afterNotifications);
+    expect((await requestRaw(closePath, { method: 'PUT', headers, body: JSON.stringify({ gradePercentage: 90 }) })).response.status).toBe(400);
   });
 
 });
